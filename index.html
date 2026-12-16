@@ -41,11 +41,12 @@
 
   <!-- CLEAN MODULE PICKER + LIVE PROGRESS STRIP -->
   <section id="study-bar" class="mb-4 bg-slate-900/90 border border-slate-800 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
-    <div class="flex items-center gap-2 min-w-[220px] flex-1">
+    <div class="flex flex-wrap items-center gap-2 min-w-[220px] flex-1">
       <label for="sel-module" class="text-[11px] font-extrabold uppercase tracking-wider text-slate-400 shrink-0">Module</label>
-      <select id="sel-module" class="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-100 w-full max-w-xs focus:outline-none focus:border-purple-500">
+      <select id="sel-module" class="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-3 sm:py-1.5 text-xs font-semibold text-slate-100 flex-1 min-w-0 max-w-xs focus:outline-none focus:border-purple-500">
         <option value="auto">Auto (Optimal Path to 100%)</option>
       </select>
+      <select id="sel-topic" aria-label="Topic within this module" class="hidden bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-3 sm:py-1.5 text-xs font-semibold text-slate-100 flex-1 min-w-0 max-w-xs focus:outline-none focus:border-purple-500"></select>
     </div>
     <div class="flex items-center gap-3 flex-1 min-w-[220px] justify-end">
       <span id="bar-topics" class="text-xs font-semibold text-slate-400 shrink-0">0 / 9 learned</span>
@@ -2057,10 +2058,74 @@
   const ANGLE_INFO = {};
   Object.entries(ANGLES).forEach(([mod, list]) => list.forEach(x => { ANGLE_INFO[mod + ':' + x.id] = x; }));
 
+  // Topics: each module's problem types grouped by the skill they test. Picking one in the Topic menu
+  // (or in Progress) drills only those types. Every angle above belongs to exactly one topic.
+  const TOPICS = {
+    pointers: [
+      { id: 'bytes', name: 'Reading memory & endianness', angles: ['pointers-fill-blank-Past Final · 26wi ', 'pointers-fill-blank-Procedural · Past ', 'ptr-endian-cmp'] },
+      { id: 'deref', name: 'Pointers to pointers', angles: ['ptr-double-deref'] },
+      { id: 'arr2d', name: '2D arrays & pointer difference', angles: ['ptr-2d-arr'] }
+    ],
+    structs: [
+      { id: 'layout', name: 'Struct layout & padding', angles: ['struct-grid-fu0', 'struct-grid-fu1', 'struct-grid-fu2', 'struct-nested-26sp'] },
+      { id: 'arrays', name: 'Struct arrays & offsetof', angles: ['struct-offset-arr'] },
+      { id: 'union', name: 'Unions', angles: ['struct-union'] },
+      { id: 'aos', name: 'Array of structs vs struct of arrays', angles: ['struct-aos-soa-26sp'] }
+    ],
+    caching: [
+      { id: 'trace', name: 'Hit/miss traces & hit rates', angles: ['cache-live-trace', 'caching-fill-blank-Past Final · 26wi ', 'caching-matrix-Past Final · 26su '] },
+      { id: 'bits', name: 'Address bits & block ranges', angles: ['caching-fill-blank-Procedural · Past ', 'caching-fill-blank-EdStem HW18 Patter'] },
+      { id: 'amat', name: 'AMAT & miss penalty', angles: ['caching-fill-blank-EdStem HW16 / SC10'] },
+      { id: 'locality', name: 'Locality (short answer)', angles: ['caching-short-answer-Past Final · 26sp '] }
+    ],
+    vm: [
+      { id: 'translate', name: 'Address translation & TLB', angles: ['vm-fill-blank-EdStem HW25 / SC10', 'vm-fill-blank-Past Final · 26wi '] },
+      { id: 'multilevel', name: 'Multi-level page tables', angles: ['vm-multilevel-pt'] },
+      { id: 'concepts', name: 'VM concepts & protection', angles: ['vm-matrix-Past Final · 26wi ', 'vm-short-answer-Past Final · 26sp '] }
+    ],
+    heap: [
+      { id: 'blocks', name: 'Block sizes, alignment & headers', angles: ['heap-align-frag'] },
+      { id: 'diagram', name: 'Heap diagrams: free & coalesce', angles: ['heap-heap-diagram-Procedural · 26wi ', 'heap-heap-diagram-Procedural · 26su '] },
+      { id: 'bugs', name: 'Find the memory bug', angles: ['heap-code-fix-EdStem HW20 Patter', 'heap-code-fix-Past Final · 26wi '] },
+      { id: 'segments', name: 'Address-space segments', angles: ['heap-vas-segments-26wi'] }
+    ],
+    processes: [
+      { id: 'count', name: 'Counting processes & prints', angles: ['proc-loop-count', 'proc-shortcircuit'] },
+      { id: 'orders', name: 'Possible output orders', angles: ['processes-process-click-Procedural · fork/', 'processes-process-click-Past Final · 26wi ', 'processes-process-click-Past Final · 26su '] },
+      { id: 'reaping', name: 'wait() & reaping', angles: ['proc-reaping-26wi'] },
+      { id: 'ecf', name: 'Exceptions & context switches', angles: ['processes-matrix-EdStem SC10 F8 Pat', 'processes-multi-select-Past Final · 26sp '] }
+    ],
+    assembly: [
+      { id: 'stack', name: 'Stack frames & %rsp', angles: ['asm-rsp-stack', 'asm-rec-frames-26wi'] },
+      { id: 'pushpop', name: 'push/pop & call mechanics', angles: ['assembly-code-fix-Past Final · 26wi ', 'assembly-code-fix-Procedural · 26wi ', 'assembly-fill-blank-Procedural · x86-6'] },
+      { id: 'trace', name: 'Tracing a function', angles: ['assembly-fill-blank-Past Final · 26wi '] },
+      { id: 'conv', name: 'Calling conventions & saved registers', angles: ['assembly-short-answer-Past Final · 26wi ', 'assembly-short-answer-Procedural · Stack'] },
+      { id: 'jumps', name: 'Signed vs unsigned jumps', angles: ['asm-cond-jumps'] },
+      { id: 'overflow', name: 'Buffer overflow', angles: ['asm-buf-overflow-26au'] }
+    ],
+    numrep: [
+      { id: 'twos', name: "Two's complement & casting", angles: ['num-twos-wrap', 'numrep-fill-blank-Past Final · 26wi ', 'numrep-multi-select-Past Final · 26wi '] },
+      { id: 'float', name: 'IEEE 754 floats', angles: ['numrep-fill-blank-Procedural · IEEE '] },
+      { id: 'bits', name: 'Bit fields & masks', angles: ['num-bitfield-26sp'] }
+    ],
+    cjava: [
+      { id: 'layout', name: 'Object layout & overhead', angles: ['cjava-obj-overhead', 'cjava-short-answer-Past Final · 26sp '] },
+      { id: 'gc', name: 'Memory safety & GC', angles: ['cjava-gc-multi'] },
+      { id: 'map', name: 'C ↔ Java concepts', angles: ['cjava-matrix-EdStem SC10 Q7 Pat'] }
+    ]
+  };
+  const TOPIC_OF = {};
+  Object.entries(TOPICS).forEach(([mod, list]) => list.forEach(t => t.angles.forEach(a => {
+    if (!ANGLE_INFO[mod + ':' + a] || TOPIC_OF[mod + ':' + a]) console.warn('TOPICS: bad or duplicate angle', mod, a);
+    TOPIC_OF[mod + ':' + a] = t.id;
+  })));
+  Object.keys(ANGLE_INFO).forEach(k => { if (!TOPIC_OF[k]) console.warn('TOPICS: angle has no topic', k); });
+
   let state = {
     mode: 'study', // 'study' | 'mock'
     dark: true,
     lockedMod: null,
+    lockedTopic: null, // topic id within lockedMod, or null for all of the module's topics
     step: 0,
     skills: {},
     seenStems: [],
@@ -2106,7 +2171,7 @@
     syncPL();
     try {
       localStorage.setItem(STORE_KEY, JSON.stringify({
-        dark: state.dark, lockedMod: state.lockedMod, step: state.step,
+        dark: state.dark, lockedMod: state.lockedMod, lockedTopic: state.lockedTopic, step: state.step,
         skills: state.skills, seenStems: state.seenStems.slice(-160), recentAngles: state.recentAngles.slice(-12),
         recentMods: state.recentMods.slice(-6), missedLog: state.missedLog.slice(-12), ai: state.ai,
         angles: state.angles, diff: state.diff, rampQueue: state.rampQueue, reviewQueue: state.reviewQueue.slice(-30),
@@ -2180,6 +2245,14 @@
     const list = ANGLES[mod];
     return { seen: list.filter(x => (state.angles[angleKey(mod, x.id)] || {}).n > 0).length, total: list.length };
   }
+  // The topic the student is drilling in this module, or null (all topics).
+  function activeTopic(mod) {
+    if (!state.lockedTopic || state.lockedMod !== mod) return null;
+    return (TOPICS[mod] || []).find(t => t.id === state.lockedTopic) || null;
+  }
+  function topicP(mod, topic, ts) {
+    return topic.angles.reduce((s, a) => s + angleP(mod, a, ts), 0) / topic.angles.length;
+  }
   function syncPL() { const now = Date.now(); MODULES.forEach(m => { state.skills[m.id].pL = moduleP(m.id, now); }); }
 
   // Kept for the AI prompt and older callers: module retention now, from its most recent problem type.
@@ -2251,8 +2324,11 @@
   function chooseAngle(mod, needTier) {
     const t = examTs();
     const recentA = state.recentAngles.slice(-3);
-    let best = ANGLES[mod][0].id, bestV = -1e9;
-    for (const x of ANGLES[mod]) {
+    const tp = activeTopic(mod);
+    const pool = tp ? ANGLES[mod].filter(x => tp.angles.includes(x.id)) : ANGLES[mod];
+    if (needTier && !pool.some(x => x.tiers.includes(needTier))) needTier = null; // the topic has no type at that tier
+    let best = pool[0].id, bestV = -1e9;
+    for (const x of pool) {
       if (needTier && !x.tiers.includes(needTier)) continue;
       const rec = state.angles[angleKey(mod, x.id)];
       let v = (TARGET_P - angleP(mod, x.id, t)) + ((!rec || !rec.n) ? 0.25 : 0) + Math.random() * 0.1;
@@ -2440,7 +2516,7 @@ Return ONLY JSON of this shape: ${spec.schema(tierRanges(spec, tier))}`;
     if (!aiIsOn() || state.mode !== 'study' || !modId) return;
     if (aiPrefetch && aiPrefetch.modId === modId) return;
     const pa = aiAngleFor(modId);
-    if (!pa && lastWasFreeAi(modId)) return; // the next item here will be built-in
+    if (!pa && (lastWasFreeAi(modId) || activeTopic(modId))) return; // the next item here will be built-in
     const tier = pa ? selectTier(modId, pa) : selectTier(modId);
     cancelAiPrefetch();
     const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
@@ -2783,6 +2859,17 @@ In at most 6 short sentences of plain text (no markdown), name the specific mist
         return `<option value="${m.id}">${m.name} (${m.roi} pts · ${pct}%)</option>`;
       }).join('');
     sel.value = curVal;
+
+    // Topic menu: only when one module is picked.
+    const tsel = $('sel-topic');
+    const topics = state.lockedMod ? TOPICS[state.lockedMod] : null;
+    tsel.classList.toggle('hidden', !topics);
+    if (topics) {
+      const now = Date.now();
+      tsel.innerHTML = `<option value="all">All topics</option>` +
+        topics.map(t => `<option value="${t.id}">${escHtml(t.name)} (${Math.round(topicP(state.lockedMod, t, now) * 100)}%)</option>`).join('');
+      tsel.value = activeTopic(state.lockedMod) ? state.lockedTopic : 'all';
+    }
 
     const learned = MODULES.filter(m => state.skills[m.id].seenLesson).length;
     const proj = getProjectedScore();
@@ -3177,9 +3264,15 @@ In at most 6 short sentences of plain text (no markdown), name the specific mist
   function nextStudyPlan(forceMod) {
     if (forceMod) return { mod: forceMod };
     const lock = state.lockedMod;
+    const tp = lock ? activeTopic(lock) : null;
+    const inTopic = a => !tp || tp.angles.includes(a);
     const ri = state.rampQueue.findIndex(r => !lock || r.mod === lock);
-    if (ri >= 0) return state.rampQueue.splice(ri, 1)[0];
-    const vi = state.reviewQueue.findIndex(r => (!lock || r.mod === lock) && state.skills[r.mod] && state.skills[r.mod].seenLesson);
+    if (ri >= 0) {
+      const r = state.rampQueue.splice(ri, 1)[0];
+      if (r.angle && !inTopic(r.angle)) delete r.angle; // queued before the topic was picked: pick a type inside it
+      return r;
+    }
+    const vi = state.reviewQueue.findIndex(r => (!lock || r.mod === lock) && inTopic(r.angle) && state.skills[r.mod] && state.skills[r.mod].seenLesson);
     if (vi >= 0) { const r = state.reviewQueue.splice(vi, 1)[0]; return { mod: r.mod, angle: r.angle, review: true }; }
     if (state.plannedMod) return { mod: state.plannedMod, planned: true };
     return { mod: chooseNextModule() };
@@ -3223,7 +3316,7 @@ In at most 6 short sentences of plain text (no markdown), name the specific mist
     let q = null;
     // Live AI only for ordinary scheduled items; ramps and reviews need a specific problem type.
     const pa = aiIsOn() ? aiAngleFor(mId) : null;
-    if (aiIsOn() && !plan.kind && !plan.review && !(lastWasFreeAi(mId) && !pa)) {
+    if (aiIsOn() && !plan.kind && !plan.review && !(lastWasFreeAi(mId) && !pa) && (pa || !activeTopic(mId))) {
       const tier = pa ? selectTier(mId, pa) : selectTier(mId);
       let pending;
       if (aiPrefetch && aiPrefetch.modId === mId) {
@@ -3330,6 +3423,12 @@ In at most 6 short sentences of plain text (no markdown), name the specific mist
           </div>
         </div>
         <div class="w-full h-2 rounded-full bg-slate-800 overflow-hidden"><div class="h-full ${col}" style="width:${pct}%"></div></div>
+        <div class="mt-2 flex flex-wrap gap-1.5">${TOPICS[m.id].map(t => {
+          const tp = Math.round(topicP(m.id, t, Date.now()) * 100);
+          const on = locked && activeTopic(m.id) === t;
+          const dot = tp >= 80 ? 'bg-emerald-500' : tp >= 40 ? 'bg-amber-500' : 'bg-rose-500';
+          return `<button data-topic="${m.id}:${t.id}" title="Drill only this topic" class="prog-topic inline-flex items-center gap-1.5 px-2.5 py-3 sm:py-1.5 rounded-lg text-[11px] font-semibold border ${on ? 'border-purple-500 text-purple-200' : 'border-slate-700 text-slate-300'} bg-slate-900 hover:bg-slate-800"><span class="w-2 h-2 rounded-full ${dot}"></span>${escHtml(t.name)} <span class="text-slate-500">${tp}%</span></button>`;
+        }).join('')}</div>
       </div>`;
     }).join('');
     // Rules from missed problems, grouped by where they go on the notes sheet.
@@ -3356,9 +3455,20 @@ In at most 6 short sentences of plain text (no markdown), name the specific mist
       if (state.sheetGaps.length && !confirm('Clear all ' + state.sheetGaps.length + ' rules from the list?')) return;
       state.sheetGaps = []; saveState(); renderProgress();
     });
+    document.querySelectorAll('.prog-topic').forEach(b => {
+      b.addEventListener('click', () => {
+        const [mod, tid] = b.dataset.topic.split(':');
+        state.lockedMod = mod; state.lockedTopic = tid;
+        saveState();
+        $('progress-modal').classList.add('hidden');
+        startMode('study');
+        showToast('Drilling ' + TOPICS[mod].find(t => t.id === tid).name);
+      });
+    });
     document.querySelectorAll('.prog-focus').forEach(b => {
       b.addEventListener('click', () => {
         state.lockedMod = b.dataset.focus;
+        state.lockedTopic = null;
         saveState();
         $('progress-modal').classList.add('hidden');
         startMode('study');
@@ -3371,6 +3481,12 @@ In at most 6 short sentences of plain text (no markdown), name the specific mist
   $('btn-mode-study').addEventListener('click', () => startMode('study'));
   $('sel-module').addEventListener('change', e => {
     state.lockedMod = e.target.value === 'auto' ? null : e.target.value;
+    state.lockedTopic = null;
+    saveState();
+    startMode('study');
+  });
+  $('sel-topic').addEventListener('change', e => {
+    state.lockedTopic = e.target.value === 'all' ? null : e.target.value;
     saveState();
     startMode('study');
   });
@@ -3589,7 +3705,7 @@ In at most 6 short sentences of plain text (no markdown), name the specific mist
     window.__studio = { state, MODULES, ANGLES, ANGLE_INFO, buildProblem, buildAngle, chooseNextModule, chooseAngle, selectTier, moduleP, getProjectedScore,
       correctAnswerFor, scoreEntry, gradeEntry, learnFrom, launchNextStudyItem, startMode, submitMock, renderWorkspace, examTs, EXAM_FOLLOWUPS,
       PARAM_SPECS, synthesizeWithLLM, callLLM, renderProgress, defaultAnswerFor, saveState,
-      matchValue, tierCheck, tierRanges, buildAdaptivePrompt, buildParamPrompt };
+      matchValue, tierCheck, tierRanges, buildAdaptivePrompt, buildParamPrompt, TOPICS, TOPIC_OF, activeTopic, topicP, nextStudyPlan };
   }
 
   loadState();

@@ -429,14 +429,18 @@
   const hex = (n, pad = 0) => '0x' + (n >>> 0).toString(16).toUpperCase().padStart(pad, '0');
   const norm = (s) => String(s || '').trim().toLowerCase().replace(/\s+/g, '');
 
+  const isDecStr = s => /^-?\d+(\.\d+)?$/.test(s);
   function matchValue(userRaw, acceptedList) {
     const u = norm(userRaw);
     if (!u) return false;
+    // Bare digits like "10" could be decimal 10 or hex 0x10 (= 16). When the key also accepts a decimal
+    // form, read them as hex only if they contain a hex letter, so "10" never earns credit for 16.
+    const decimalKey = acceptedList.some(acc => isDecStr(norm(acc)));
     for (const acc of acceptedList) {
       const a = norm(acc);
       if (u === a) return true;
-      if (a.startsWith('0x') && u === a.slice(2)) return true;
-      if (u.startsWith('0x') && u.slice(2) === a) return true;
+      if (a.startsWith('0x') && u === a.slice(2) && (!decimalKey || /[a-f]/.test(u))) return true;
+      if (u.startsWith('0x') && u.slice(2) === a && !isDecStr(a)) return true; // "0x16" is not decimal 16
       const parseNum = (str) => {
         if (/^-?\d+\/\d+$/.test(str)) { const [n, d] = str.split('/').map(Number); return d ? n / d : NaN; }
         if (/^-?\d+(\.\d+)?%$/.test(str)) return parseFloat(str) / 100;
@@ -462,9 +466,25 @@
   // =========================================================================
   const isInt = (x, lo, hi) => Number.isInteger(x) && x >= lo && x <= hi;
   const T_NAME = { 1: 'char', 2: 'short', 4: 'int', 8: 'long' };
+  // Allowed values per tier: rng(lo, hi) for an integer range, an array for a fixed set. gen(tier) stays
+  // inside them; the AI prompt states them, and tierCheck rejects AI picks outside them, so the model
+  // can't turn a tier-1 item into a tier-3 one (it did in 4 of 10 picks before these ranges existed).
+  const rng = (lo, hi) => ({ lo, hi });
+  const okVal = (x, r) => (r.lo !== undefined ? isInt(x, r.lo, r.hi) : r.includes(x));
+  const descVal = r => (r.lo !== undefined ? (r.lo === r.hi ? String(r.lo) : `${r.lo}-${r.hi}`) : r.map(v => JSON.stringify(v)).join(' or '));
+  const tierRanges = (spec, tier) => spec.tiers[tier] || spec.tiers[2];
+  function tierCheck(spec, p, tier) {
+    const r = tierRanges(spec, tier);
+    return !!p && Object.keys(r).every(k => okVal(p[k], r[k])) && (!spec.tierRule || spec.tierRule(p, tier));
+  }
   const PARAM_SPECS = {
     'caching:cache-live-trace': {
-      schema: '{"E": 1 or 2 (ways), "baseSet": 0-3, "t1": 1-3 (first tag), "extra": true/false (add a 5th access)}',
+      tiers: {
+        1: { E: [1], baseSet: rng(0, 3), t1: rng(1, 3), extra: [false] },
+        2: { E: [1, 2], baseSet: rng(0, 3), t1: rng(1, 3), extra: [false] },
+        3: { E: [1, 2], baseSet: rng(0, 3), t1: rng(1, 3), extra: [true] }
+      },
+      schema: r => `{"E": ${descVal(r.E)} (ways), "baseSet": ${descVal(r.baseSet)}, "t1": ${descVal(r.t1)} (first tag), "extra": ${descVal(r.extra)} (add a 5th access)}`,
       gen: tier => ({ E: tier === 1 ? 1 : tier === 2 ? pick([1, 2]) : 2, baseSet: randInt(0, 3), t1: randInt(1, 3), extra: tier === 3 }),
       check: o => (o && (o.E === 1 || o.E === 2) && isInt(o.baseSet, 0, 3) && isInt(o.t1, 1, 3)) ? { E: o.E, baseSet: o.baseSet, t1: o.t1, extra: o.extra === true } : null,
       build: (p, tier) => {
@@ -501,7 +521,12 @@
       }
     },
     'vm:vm-multilevel-pt': {
-      schema: '{"pBits": 10-16 (log2 page size), "vaBits": 32-57 (virtual address width), "levels": 1-5 (page-table levels)}',
+      tiers: {
+        1: { pBits: rng(12, 13), vaBits: rng(32, 36), levels: rng(1, 2) },
+        2: { pBits: rng(10, 13), vaBits: rng(32, 48), levels: rng(2, 4) },
+        3: { pBits: rng(13, 16), vaBits: rng(39, 57), levels: rng(3, 5) }
+      },
+      schema: r => `{"pBits": ${descVal(r.pBits)} (log2 page size), "vaBits": ${descVal(r.vaBits)} (virtual address width), "levels": ${descVal(r.levels)} (page-table levels)}`,
       gen: tier => tier === 1 ? { pBits: 12, vaBits: 32, levels: pick([1, 2]) }
         : tier === 2 ? { pBits: pick([10, 12]), vaBits: pick([32, 36, 48]), levels: pick([2, 3, 4]) }
         : { pBits: pick([13, 14, 16]), vaBits: pick([39, 48, 57]), levels: pick([3, 4, 5]) },
@@ -525,7 +550,12 @@
       }
     },
     'heap:heap-align-frag': {
-      schema: '{"req": 1-200 (malloc request in bytes), "hasFooter": true/false (allocated blocks keep a footer)}',
+      tiers: {
+        1: { req: rng(1, 40), hasFooter: [false] },
+        2: { req: rng(1, 64), hasFooter: [true, false] },
+        3: { req: rng(8, 200), hasFooter: [true, false] }
+      },
+      schema: r => `{"req": ${descVal(r.req)} (malloc request in bytes), "hasFooter": ${descVal(r.hasFooter)} (allocated blocks keep a footer)}`,
       gen: tier => tier === 1 ? { req: pick([1, 9, 17, 25, 33]), hasFooter: false }
         : tier === 2 ? { req: pick([1, 9, 17, 24, 25, 33, 40, 49, 57]), hasFooter: pick([true, false]) }
         : { req: pick([8, 24, 40, 48, 56, 72, 100, 120]), hasFooter: pick([true, false]) },
@@ -550,7 +580,14 @@
       }
     },
     'pointers:ptr-2d-arr': {
-      schema: '{"rows": 2-12, "cols": 2-12, "elemSz": 1, 2, 4 or 8, "base": start address as an integer (multiple of elemSz, below 16777216), "r": row, "c": col, "r2": row, "c2": col (indices inside the array)}',
+      tiers: {
+        1: { rows: rng(2, 6), cols: rng(2, 8), elemSz: [4], base: rng(0, 0xFFFF) },
+        2: { rows: rng(2, 8), cols: rng(2, 10), elemSz: [4, 8], base: rng(0, 0xFFFFFF) },
+        3: { rows: rng(3, 12), cols: rng(5, 12), elemSz: [1, 2, 8], base: rng(0, 0xFFFFFF) }
+      },
+      tierRule: (p, tier) => tier !== 1 || p.r2 * p.cols + p.c2 <= p.r * p.cols + p.c,
+      tierNote: tier => (tier === 1 ? ' At this tier &A[r2][c2] must not come after &A[r][c] (difference >= 0).' : ''),
+      schema: r => `{"rows": ${descVal(r.rows)}, "cols": ${descVal(r.cols)}, "elemSz": ${descVal(r.elemSz)}, "base": start address as an integer (multiple of elemSz, ${descVal(r.base)}), "r": row, "c": col, "r2": row, "c2": col (indices inside the array)}`,
       gen: tier => {
         const rows = tier === 1 ? pick([3, 4]) : tier === 2 ? pick([3, 4, 5]) : pick([4, 5, 6]);
         const cols = tier === 1 ? pick([4, 5]) : tier === 2 ? pick([4, 5, 6, 8]) : pick([5, 6, 7, 12]);
@@ -586,7 +623,12 @@
       }
     },
     'numrep:num-twos-wrap': {
-      schema: '{"u": 128-255 (byte value with the top bit set), "add": 1-200 (amount added with 8-bit wraparound)}',
+      tiers: {
+        1: { u: rng(128, 200), add: rng(1, 40) },
+        2: { u: rng(128, 250), add: rng(1, 80) },
+        3: { u: rng(180, 255), add: rng(40, 200) }
+      },
+      schema: r => `{"u": ${descVal(r.u)} (byte value with the top bit set), "add": ${descVal(r.add)} (amount added with 8-bit wraparound)}`,
       gen: tier => tier === 1 ? { u: randInt(130, 200), add: randInt(5, 30) }
         : tier === 2 ? { u: randInt(130, 250), add: randInt(10, 40) }
         : { u: randInt(200, 255), add: randInt(60, 180) },
@@ -2301,6 +2343,20 @@
   // =========================================================================
   // LIVE LLM LAYER (OPTIONAL REAL-TIME AI SYNTHESIZER + ADAPTIVE PROMPT)
   // =========================================================================
+  // What a free-form AI problem for each module must test. Without this, the model drifted: both
+  // C-vs-Java problems in an eval were plain C struct-padding drills, and struct layout showed up in 4 modules.
+  const AI_FOCUS = {
+    pointers: 'pointer arithmetic scaling, casts between pointer types, little-endian byte order in memory, pointer subtraction, C strings and arrays',
+    structs: 'field offsets, internal and external padding, sizeof, field reordering, arrays of structs, and stack buffer overflows (what an overrun overwrites, canaries, ASLR, NX)',
+    caching: 'tag/set/offset splits, hit/miss traces, miss rates of loops over arrays, conflict misses, associativity and LRU, AoS vs SoA, write policies, prefetching',
+    vm: 'VPN/VPO and PPN/PPO splits, TLB index and tag, page-table walks and page faults, multi-level page tables, page-table sizes, how the TLB, page table and cache interact',
+    heap: 'allocator block sizes with headers, footers and alignment, header encoding, implicit and explicit free lists, first/next/best fit, splitting and coalescing, internal vs external fragmentation, malloc/free bugs. Not struct layout',
+    processes: 'fork, wait, exit and execv behaviour, process graphs, possible vs impossible outputs, process counts, variable copies after fork, zombies and orphans, exceptions and control flow',
+    assembly: 'x86-64 instructions (mov, lea, arithmetic, cmp, jumps), translating assembly to C, calling convention and argument registers, stack frames, how push/pop/call/ret change %rsp, caller- vs callee-saved registers',
+    numrep: 'two\'s complement and unsigned encodings, casts with sign or zero extension, overflow, bitwise operations and shifts, IEEE 754 encoding, rounding, special values and float precision limits',
+    cjava: 'Java vs C: Java object and array layout in memory (object header, vtable pointer, array length field), references vs pointers, dynamic dispatch through vtables, bounds checks and garbage collection and what they cost, bugs Java prevents that C allows. Do NOT write a plain C struct-padding problem'
+  };
+
   function buildAdaptivePrompt(modId, tier) {
     const m = MODULES.find(x => x.id === modId) || MODULES[0];
     const sk = state.skills[m.id];
@@ -2308,15 +2364,18 @@
     return `You are a UW CSE 351 (Autumn 2026, Prof. Elba Garza) Final Exam question synthesizer.
 Generate ONE brand-new, mathematically verified, paper-exam-hard problem for:
 - Module: ${m.name} (${m.roi} pts on Final)
+- The problem must test: ${AI_FOCUS[m.id]}.
+- Module background: ${CONCEPTS[m.id].mental}
 - Target Difficulty: Tier ${tier} of 3 (1=foundational, 2=standard exam, 3=hard exam trap)
 - Student Mastery: ${Math.round(sk.pL * 100)}% (Elo ${Math.round(sk.elo)})
 - Recent Weak Spots: ${recentMisses}
 - Strict Rules: 64-bit x86-64 Little-Endian, no hints/spoilers in stem or placeholders, never drill facts printed on ref-final.pdf.
+- Conventions: number page-table levels as CSAPP does (level 1 is the top level, indexed by the highest VPN bits); at a function's first instruction %rsp is 8 more than a multiple of 16; all C code must compile (statements go inside a function).
+- Answer keys: write each accepted answer in the base its label asks for, hex with a 0x prefix. Do not add alternates in another base.
 
 Return ONLY valid JSON matching this schema (no markdown fences):
 {
   "format": "fill-blank",
-  "pts": 10,
   "stem": "Clear concise exam stem (use backticks for inline code, no HTML tags)",
   "code": "Optional C or x86-64 snippet or empty string",
   "hintLoc": "Short concept name",
@@ -2338,7 +2397,8 @@ Return ONLY valid JSON matching this schema (no markdown fences):
 Module: ${m.name}. Problem type: ${(ANGLE_INFO[angleKey(modId, angle)] || {}).label || angle}. Difficulty: tier ${tier} of 3 (3 = past-final traps).
 Recent weak spots: ${state.missedLog.slice(-4).join('; ') || 'none yet'}.
 Pick values that test a common misconception at this difficulty and differ from this example: ${JSON.stringify(example)}.
-Return ONLY JSON of this shape: ${spec.schema}`;
+Every value must stay inside the ranges below; they are the limits for tier ${tier}.${spec.tierNote ? spec.tierNote(tier) : ''}
+Return ONLY JSON of this shape: ${spec.schema(tierRanges(spec, tier))}`;
   }
 
   // Foreground request (the user is waiting on it) and one background prefetch of the next question.
@@ -2475,6 +2535,7 @@ Return ONLY JSON of this shape: ${spec.schema}`;
       try {
         const params = spec.check(parseJsonReply(r.text));
         if (!params) throw new Error('Parameters out of range');
+        if (!tierCheck(spec, params, tier)) throw new Error(`Parameters outside tier ${tier}`);
         const q = attachExamFollowUp(spec.build(params, tier));
         q.source = `AI-picked numbers · ${cfg.model || cfg.provider} · key computed by code`;
         q.aiParams = true;
@@ -2501,7 +2562,7 @@ Return ONLY JSON of this shape: ${spec.schema}`;
         moduleId: modId,
         format: 'fill-blank',
         tier,
-        pts: Number(obj.pts) || 10,
+        pts: 10, // the model used to copy the module's exam weight here (6-11), skewing per-item scores
         angleId: 'live-ai-' + Date.now(),
         isAi: true,
         source: `Live AI · ${cfg.model || cfg.provider} · unverified`,
@@ -3516,7 +3577,8 @@ In at most 6 short sentences of plain text (no markdown), name the specific mist
   if (/[?&]debug\b/.test(location.search)) {
     window.__studio = { state, MODULES, ANGLES, ANGLE_INFO, buildProblem, buildAngle, chooseNextModule, chooseAngle, selectTier, moduleP, getProjectedScore,
       correctAnswerFor, scoreEntry, gradeEntry, learnFrom, launchNextStudyItem, startMode, submitMock, renderWorkspace, examTs, EXAM_FOLLOWUPS,
-      PARAM_SPECS, synthesizeWithLLM, callLLM, renderProgress, defaultAnswerFor, saveState };
+      PARAM_SPECS, synthesizeWithLLM, callLLM, renderProgress, defaultAnswerFor, saveState,
+      matchValue, tierCheck, tierRanges, buildAdaptivePrompt, buildParamPrompt };
   }
 
   loadState();

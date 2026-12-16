@@ -76,7 +76,7 @@
     </div>
     <div id="lesson-body" class="space-y-3 text-sm text-slate-200 leading-relaxed mb-6"></div>
     <div class="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-slate-800">
-      <button id="btn-lesson-start" class="px-5 py-2.5 rounded-xl text-sm font-extrabold bg-emerald-600 text-white hover:bg-emerald-500">Got it >Got It &mdash; Test Me Now &rarr;</button>mdash; show me a solved one >Got It &mdash; Test Me Now &rarr;</button>rarr;</button>
+      <button id="btn-lesson-start" class="px-5 py-2.5 rounded-xl text-sm font-extrabold bg-emerald-600 text-white hover:bg-emerald-500">Got it &mdash; show me a solved one &rarr;</button>
       <button id="btn-lesson-skip" class="text-xs font-semibold text-slate-400 hover:text-slate-200">I already know this topic</button>
     </div>
   </section>
@@ -466,7 +466,7 @@
     'caching:cache-live-trace': {
       schema: '{"E": 1 or 2 (ways), "baseSet": 0-3, "t1": 1-3 (first tag), "extra": true/false (add a 5th access)}',
       gen: tier => ({ E: tier === 1 ? 1 : tier === 2 ? pick([1, 2]) : 2, baseSet: randInt(0, 3), t1: randInt(1, 3), extra: tier === 3 }),
-      check: o => (o && (o.E === 1 || o.E === 2) && isInt(o.baseSet, 0, 3) && isInt(o.t1, 1, 3)) ? { E: o.E, baseSet: o.baseSet, t1: o.t1, extra: !!o.extra } : null,
+      check: o => (o && (o.E === 1 || o.E === 2) && isInt(o.baseSet, 0, 3) && isInt(o.t1, 1, 3)) ? { E: o.E, baseSet: o.baseSet, t1: o.t1, extra: o.extra === true } : null,
       build: (p, tier) => {
         const { E, baseSet, t1 } = p, t2 = t1 + 1, S = 4;
         const seq = [
@@ -492,7 +492,7 @@
           hintLoc: 'TIO Extraction & LRU',
           hintClue: 'Split each 8-bit address into [Tag: upper 4 bits | Set: bits 3..2 | Offset: bits 1..0].',
           fields: [
-            { id: 'f1', label: `${n}-letter Hit/Miss sequence (e.g. ${'MH'.repeat(3).slice(0, n)})`, placeholder: `${n} letters (H/M)`, accepted: [hitStr, outcomes.join(' '), outcomes.join(',')] },
+            { id: 'f1', label: `${n}-letter Hit/Miss sequence (e.g. ${'HM'.repeat(3).slice(0, n)})`, placeholder: `${n} letters (H/M)`, accepted: [hitStr, outcomes.join(' '), outcomes.join(',')] },
             { id: 'f2', label: `Total Hits (0-${n})`, placeholder: 'integer', accepted: [String(hits)] }
           ],
           explain: `All ${n} addresses map to Set ${baseSet}: tags are [${seq.map(a => a >> 4).join(', ')}]. With E=${E}, outcomes = ${hitStr} (${hits} hits).`,
@@ -933,7 +933,7 @@
   }
 
   function genStructGrid(tier) {
-    // Truly procedural 4-field struct generator (hundreds of unique valid layouts!)
+    // Truly procedural 3–5-field struct generator (field count rises with tier) (hundreds of unique valid layouts!)
     const fieldCatalog = [
       { name: 'a', type: 'char', size: 1, align: 1, color: 'bg-sky-600' },
       { name: 'tag', type: 'char[3]', size: 3, align: 1, color: 'bg-sky-600' },
@@ -945,8 +945,8 @@
       { name: 'flag', type: 'char', size: 1, align: 1, color: 'bg-rose-600' }
     ];
     let fields, truth, off, internal, maxA, ext, total;
-    for (let tries = 0; tries < 20; tries++) {
-      fields = shuffle(fieldCatalog).slice(0, 4);
+    for (let tries = 0; tries < 40; tries++) {
+      fields = shuffle(fieldCatalog).slice(0, tier === 1 ? 3 : tier === 2 ? 4 : 5); // more fields at higher tiers
       truth = []; off = 0; internal = 0; maxA = 1;
       for (const f of fields) {
         maxA = Math.max(maxA, f.align);
@@ -1590,7 +1590,7 @@
       // Procedural fork() count + printf count for chains, loops, &&, ||
       const mode = randInt(0, 2);
       if (mode === 0) {
-        const n = pick([2, 3, 4]);
+        const n = tier === 1 ? 2 : tier === 2 ? pick([2, 3]) : pick([3, 4]); // more forks at higher tiers
         const procs = 1 << n;
         return {
           moduleId: 'processes', format: 'fill-blank', tier, pts: 10, angleId: 'proc-loop-count',
@@ -2262,7 +2262,7 @@
     sk.attempts += 1;
     sk.lastStep = state.step;
     sk.lastTs = now;
-    sk.seenLesson = true;
+    if (state.mode !== 'mock') sk.seenLesson = true; // a mock answer doesn't replace the lesson + worked example
     sk.avgSec = sk.attempts === 1 ? elapsedSec : Math.round(0.65 * sk.avgSec + 0.35 * elapsedSec);
     if (ratio >= 0.85) sk.stabilityHrs = Math.min(96, Math.max(0.4, sk.stabilityHrs * (elapsedSec <= m.paceSec ? 2.3 : 1.6)));
     else if (ratio < 0.5) sk.stabilityHrs = 0.3;
@@ -2287,6 +2287,7 @@
       const p = eloP(sk.elo, itemD);
       state.diff[k + '#' + q.tier] = Math.round(clamp(itemD - 24 * (ratio - p), 700, 1800));
     }
+    if (q.isAi) sk.prior = clamp((sk.prior || 0) + 0.15 * (ratio - (sk.prior || 0)), 0, 0.6);
     const p = eloP(sk.elo, itemD);
     const K = Math.max(32, 120 - 8 * (sk.attempts - 1));
     sk.elo = Math.round(clamp(sk.elo + K * (ratio - p), 700, 1800));
@@ -2367,10 +2368,17 @@ Return ONLY JSON of this shape: ${spec.schema}`;
     return PARAM_SPECS[angleKey(modId, a)] ? a : null;
   }
 
+  // Free-form AI answers barely move per-type mastery, so they never serve the same module twice in a row.
+  function lastWasFreeAi(modId) {
+    const last = state.items[state.items.length - 1];
+    return !!(last && last.q.isAi && last.q.moduleId === modId);
+  }
+
   function startAiPrefetch(modId) {
     if (!aiIsOn() || state.mode !== 'study' || !modId) return;
     if (aiPrefetch && aiPrefetch.modId === modId) return;
     const pa = aiAngleFor(modId);
+    if (!pa && lastWasFreeAi(modId)) return; // the next item here will be built-in
     const tier = pa ? selectTier(modId, pa) : selectTier(modId);
     cancelAiPrefetch();
     const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
@@ -2439,7 +2447,7 @@ Return ONLY JSON of this shape: ${spec.schema}`;
         rawText = data?.choices?.[0]?.message?.content || '';
       }
       if (timer) clearTimeout(timer);
-      return { text: rawText.replace(/<think>[\s\S]*?<\/think>/gi, '').trim(), err: null };
+      return { text: rawText.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/<think>[\s\S]*$/i, '').trim(), err: null };
     } catch (err) {
       if (timer) clearTimeout(timer);
       const msg = err && err.name === 'AbortError'
@@ -3143,8 +3151,8 @@ In at most 6 short sentences of plain text (no markdown), name the specific mist
     const minTier = plan.kind === 'practice' ? 2 : 1;
     let q = null;
     // Live AI only for ordinary scheduled items; ramps and reviews need a specific problem type.
-    if (aiIsOn() && !plan.kind && !plan.review) {
-      const pa = aiAngleFor(mId);
+    const pa = aiIsOn() ? aiAngleFor(mId) : null;
+    if (aiIsOn() && !plan.kind && !plan.review && !(lastWasFreeAi(mId) && !pa)) {
       const tier = pa ? selectTier(mId, pa) : selectTier(mId);
       let pending;
       if (aiPrefetch && aiPrefetch.modId === mId) {
@@ -3163,7 +3171,7 @@ In at most 6 short sentences of plain text (no markdown), name the specific mist
       if (mySeq !== activeLaunchSeq) return;
       activeAiAbort = null;
       if (!aiIsOn()) q = null;
-      else if (r.q) q = r.q;
+      else if (r.q) { q = r.q; if (q.aiParams) rememberStem(q); } // so the recency penalty rotates problem types
       else if (r.err !== 'Cancelled') showToast('AI fallback → Procedural (' + r.err + ')');
     }
     if (!q) q = buildAngle(mId, angle, selectTier(mId, angle, minTier));
@@ -3174,6 +3182,7 @@ In at most 6 short sentences of plain text (no markdown), name the specific mist
 
   function startMode(mode) {
     clearInterval(state.timerId);
+    activeLaunchSeq++; // a study item still loading (e.g. waiting on AI) must not land in the new mode
     state.mode = mode;
     document.querySelectorAll('.nav-btn').forEach(b => b.className = 'nav-btn px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-800 text-slate-300 hover:bg-slate-700');
     $(mode === 'study' ? 'btn-mode-study' : 'btn-mode-mock').className = 'nav-btn px-3 py-1.5 rounded-lg text-xs font-bold bg-husky-600 text-white';
@@ -3272,7 +3281,10 @@ In at most 6 short sentences of plain text (no markdown), name the specific mist
       const txt = keys.map(k => k + '\n' + groups[k].map(g => '- ' + plainText(g.takeaway).replace(/\*\*/g, '')).join('\n')).join('\n\n');
       if (navigator.clipboard) navigator.clipboard.writeText(txt).then(() => showToast('Copied ' + state.sheetGaps.length + ' rules'), () => showToast('Copy failed'));
     });
-    $('btn-clear-gaps').addEventListener('click', () => { state.sheetGaps = []; saveState(); renderProgress(); });
+    $('btn-clear-gaps').addEventListener('click', () => {
+      if (state.sheetGaps.length && !confirm('Clear all ' + state.sheetGaps.length + ' rules from the list?')) return;
+      state.sheetGaps = []; saveState(); renderProgress();
+    });
     document.querySelectorAll('.prog-focus').forEach(b => {
       b.addEventListener('click', () => {
         state.lockedMod = b.dataset.focus;
@@ -3298,6 +3310,7 @@ In at most 6 short sentences of plain text (no markdown), name the specific mist
   $('btn-lesson-start').addEventListener('click', () => {
     const mId = state.pendingLessonMod;
     if (!mId) return;
+    if (state.mode === 'mock') { state.lessonCtx = null; renderWorkspace(); return; } // back to the exam, nothing lost
     const sk = state.skills[mId];
     const ctx = state.lessonCtx && state.lessonCtx.mod === mId ? state.lessonCtx : null;
     state.lessonCtx = null;
@@ -3312,12 +3325,12 @@ In at most 6 short sentences of plain text (no markdown), name the specific mist
       state.rampQueue.unshift({ mod: mId, kind: 'worked', angle: ctx.angle }, { mod: mId, kind: 'practice', angle: ctx.angle });
     }
     saveState();
-    if (state.mode !== 'study') { startMode('study'); return; }
     launchNextStudyItem();
   });
   $('btn-lesson-skip').addEventListener('click', () => {
     const mId = state.pendingLessonMod;
     if (!mId) return;
+    if (state.mode === 'mock') { state.lessonCtx = null; renderWorkspace(); return; }
     if (!state.skills[mId].seenLesson) state.introStep = state.step;
     state.skills[mId].seenLesson = true;
     state.lessonCtx = null;
@@ -3336,18 +3349,19 @@ In at most 6 short sentences of plain text (no markdown), name the specific mist
     }
     renderWorkspace();
   });
-  let explainCtrl = null;
+  let explainCtrl = null, explainEntry = null;
   $('btn-fb-explain').addEventListener('click', async () => {
     const e = state.items[state.cursor];
     if (!e || !e.graded || e.worked || e.q.isAi || !aiIsOn()) return;
     if (explainCtrl) { try { explainCtrl.abort(); } catch (x) {} }
+    if (explainEntry && explainEntry !== e) explainEntry.aiExplain = ''; // its request was just cancelled
     const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-    explainCtrl = ctrl;
+    explainCtrl = ctrl; explainEntry = e;
     e.aiExplain = 'Asking your model…';
     renderWorkspace();
     const r = await callLLM(buildExplainPrompt(e), state.ai, { ctrl, timeoutMs: 25000, json: false, maxTokens: 500 });
     if (explainCtrl !== ctrl) return;
-    explainCtrl = null;
+    explainCtrl = null; explainEntry = null;
     e.aiExplain = r.err ? 'Could not get an explanation (' + r.err + ').' : (r.text || '(empty reply)');
     if (state.items[state.cursor] === e) renderWorkspace();
   });

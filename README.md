@@ -12,13 +12,19 @@ A zero-clutter, cold-start adaptive study studio built for **UW CSE 351: The Har
 
 * **Universal Past-Exam Follow-Ups (+2 pts):** Every problem pairs its core calculation or diagram with a graded Part B/C conceptual twist drawn from recent UW CSE 351 finals (`26su`, `26sp`, `26wi`, `25au`, `25su`).
 
-* **Adaptive Scheduler (BKT + FSRS-5 + Elo):** Tracks mastery per module, escalates difficulty from Tier 1 → Tier 3, enforces skill/angle cooldowns, and deduplicates up to 160 recent stems.
+* **Exam-Time Scheduler:** Tracks mastery for each of the 57 problem types, not just each module, and projects how much you will remember at exam time (FSRS-style forgetting curve). Each next item goes where it adds the most expected exam points, with a floor so no module is starved. Difficulty tier is chosen by Elo, with a learned rating for every problem type and tier.
+
+* **Worked Examples First:** A new module goes lesson → a solved example → 2 practice items in that module, then joins the mix. *Review Concept & Retry* after a miss shows a solved example of the same problem type.
+
+* **Mock Exam:** 12 timed items weighted by exam points across all 9 modules. Anything you miss is queued first in Study.
+
+* **Add to My Sheet:** Every rule from a problem you miss is collected in the Progress panel, grouped by the section of your notes sheet it belongs to, with a Copy button.
 
 * **Built-in Reference & Cheat Sheet Overlays:** Quick-toggle `Cheat Sheet (C)` blueprint (zero overlap with `ref-final.pdf`), `Ref Sheet`, and timed **Mock Exam** mode.
 
 ## Optional Live AI Layer (BYOK)
 
-Click **AI Layer** in the top bar to enable real-time AI question synthesis targeted at your weakest module and recent misses. Your API key is stored **only in your browser's `localStorage`** and never touches this repository.
+Click **AI Layer** in the top bar to enable real-time AI questions targeted at your weakest problem types and recent misses. For problem types with a parameter schema (cache traces, multi-level page tables, block sizing, 2D-array pointers, two's complement), the model only picks the numbers and the built-in solver computes the answer key, so those keys are verified. With AI on, **Explain my mistake** asks the model to explain a missed problem against the verified key; it never changes your grade. Your API key is stored **only in your browser's `localStorage`** and never touches this repository.
 
 * **OpenRouter (recommended):**
 
@@ -40,7 +46,7 @@ Click **AI Layer** in the top bar to enable real-time AI question synthesis targ
 
 If an API call fails or is offline, the Studio automatically falls back to the 57-angle procedural engine.
 
-* **AI answer keys are not verified.** AI questions are labelled `unverified`. If a key is wrong, click **AI key wrong? Don't count this** in the feedback to undo that grade's effect on your mastery.
+* **Free-form AI answer keys are not verified.** For other problem types the model writes the whole problem; those are labelled `unverified`. If a key is wrong, click **AI key wrong? Don't count this** in the feedback to undo that grade's effect on your mastery.
 * While you read feedback, the next AI question is generated in the background, so **Next** usually doesn't wait on the model.
 * Ticking or unticking **Enable** applies immediately (and saves whatever is typed in the form). **Test Connection** never turns the layer on.
 

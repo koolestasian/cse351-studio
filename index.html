@@ -76,7 +76,7 @@
     </div>
     <div id="lesson-body" class="space-y-3 text-sm text-slate-200 leading-relaxed mb-6"></div>
     <div class="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-slate-800">
-      <button id="btn-lesson-start" class="px-5 py-2.5 rounded-xl text-sm font-extrabold bg-emerald-600 text-white hover:bg-emerald-500">Got It &mdash; Test Me Now &rarr;</button>
+      <button id="btn-lesson-start" class="px-5 py-2.5 rounded-xl text-sm font-extrabold bg-emerald-600 text-white hover:bg-emerald-500">Got it >Got It &mdash; Test Me Now &rarr;</button>mdash; show me a solved one >Got It &mdash; Test Me Now &rarr;</button>rarr;</button>
       <button id="btn-lesson-skip" class="text-xs font-semibold text-slate-400 hover:text-slate-200">I already know this topic</button>
     </div>
   </section>
@@ -1857,13 +1857,103 @@
   }
 
   // =========================================================================
-  // COLD-START ZERO-PRIOR BKT + FSRS-5 POWER-LAW + PREREQ EXAM-ROI ENGINE
+  // EXAM-TIME ENGINE
+  // Mastery is tracked per problem type ("angle"), not just per module, as a decayed Beta estimate.
+  // Retention is projected to the exam time with an FSRS-style power curve, so the scheduler
+  // spends practice where it adds the most expected exam points. Difficulty (tier) is chosen with
+  // Elo, where both the learner (per module) and each angle+tier have a learned rating.
+  // New modules go through lesson → worked example → 2 practice items before joining the mix.
   // =========================================================================
   const STORE_KEY = 'cse351_26au_zero_to_100_v1';
   const EXAM_EPOCH = new Date('2026-12-16T12:30:00-08:00').getTime();
   const TIER_ELO = { 1: 950, 2: 1080, 3: 1200 };
   const FSRS_FACTOR = 19 / 81;
   const FSRS_DECAY = -0.5;
+  const TARGET_P = 0.95;        // mastery the scheduler aims for on every module
+  const TARGET_SUCCESS = 0.70;  // predicted success rate the tier picker aims for
+  // Order new modules are introduced in: quick self-contained wins first, then the heaviest modules.
+  const INTRO_ORDER = ['processes', 'structs', 'caching', 'vm', 'heap', 'assembly', 'pointers', 'numrep', 'cjava'];
+
+  // Every problem type the generators produce and the tiers it appears at (found by sampling buildProblem).
+  const ANGLES = {
+    pointers: [
+      { id: "pointers-fill-blank-Past Final · 26wi ", tiers: [2,3], label: "26wi M2 (fill-blank)" },
+      { id: "pointers-fill-blank-Procedural · Past ", tiers: [1,2,3], label: "Past Final (fill-blank)" },
+      { id: "ptr-2d-arr", tiers: [1,2,3], label: "2D Array & Pointer Diff (fill-blank)" },
+      { id: "ptr-double-deref", tiers: [1,2,3], label: "Multi-Level Pointers (fill-blank)" },
+      { id: "ptr-endian-cmp", tiers: [1,2,3], label: "Endianness Comparison (fill-blank)" }
+    ],
+    structs: [
+      { id: "struct-aos-soa-26sp", tiers: [1,2,3], label: "26sp Q2D (matrix)" },
+      { id: "struct-grid-fu0", tiers: [1,2,3], label: "26wi F6 / 25au / 25su (struct-grid)" },
+      { id: "struct-grid-fu1", tiers: [1,2,3], label: "26wi F6 / 25au / 25su (struct-grid)" },
+      { id: "struct-grid-fu2", tiers: [1,2,3], label: "26wi F6 / 25au / 25su (struct-grid)" },
+      { id: "struct-nested-26sp", tiers: [1,2,3], label: "26sp Q1A (fill-blank)" },
+      { id: "struct-offset-arr", tiers: [1,2,3], label: "Struct Array & offsetof (fill-blank)" },
+      { id: "struct-union", tiers: [1,2,3], label: "Union + Struct Alignment (fill-blank)" }
+    ],
+    caching: [
+      { id: "cache-live-trace", tiers: [1,2,3], label: "Cache Hit/Miss Trace (fill-blank)" },
+      { id: "caching-fill-blank-EdStem HW16 / SC10", tiers: [2,3], label: "EdStem HW16 / SC10 F7 (fill-blank)" },
+      { id: "caching-fill-blank-EdStem HW18 Patter", tiers: [2,3], label: "EdStem HW18 (fill-blank)" },
+      { id: "caching-fill-blank-Past Final · 26wi ", tiers: [2,3], label: "26wi F7 (fill-blank)" },
+      { id: "caching-fill-blank-Procedural · Past ", tiers: [1], label: "Past Final (fill-blank)" },
+      { id: "caching-matrix-Past Final · 26su ", tiers: [1,2,3], label: "26su Q1 / SC10 F7 (matrix)" },
+      { id: "caching-short-answer-Past Final · 26sp ", tiers: [1,2,3], label: "26sp Q2D (short-answer)" }
+    ],
+    vm: [
+      { id: "vm-fill-blank-EdStem HW25 / SC10", tiers: [2,3], label: "EdStem HW25 / SC10 Q4 (fill-blank)" },
+      { id: "vm-fill-blank-Past Final · 26wi ", tiers: [1,2,3], label: "26wi F10 (fill-blank)" },
+      { id: "vm-matrix-Past Final · 26wi ", tiers: [1,2,3], label: "26wi F10 / 26su Q4 (matrix)" },
+      { id: "vm-multilevel-pt", tiers: [1,2,3], label: "Multi-Level Page Tables (fill-blank)" },
+      { id: "vm-short-answer-Past Final · 26sp ", tiers: [1,2,3], label: "26sp Q4 (short-answer)" }
+    ],
+    heap: [
+      { id: "heap-align-frag", tiers: [1,2,3], label: "Allocator Alignment & Headers (fill-blank)" },
+      { id: "heap-code-fix-EdStem HW20 Patter", tiers: [1,2,3], label: "EdStem HW20 (code-fix)" },
+      { id: "heap-code-fix-Past Final · 26wi ", tiers: [1,2,3], label: "26wi F8A (code-fix)" },
+      { id: "heap-heap-diagram-Procedural · 26su ", tiers: [3], label: "26su Q2 Coalescing (heap-diagram)" },
+      { id: "heap-heap-diagram-Procedural · 26wi ", tiers: [1,2], label: "26wi F8B / HW21 (heap-diagram)" },
+      { id: "heap-vas-segments-26wi", tiers: [1,2,3], label: "26wi F8A(2) (matrix)" }
+    ],
+    processes: [
+      { id: "proc-loop-count", tiers: [1,2,3], label: "fork() Process Count (fill-blank)" },
+      { id: "proc-reaping-26wi", tiers: [1,2,3], label: "26wi F9C–E (matrix)" },
+      { id: "proc-shortcircuit", tiers: [1,2,3], label: "Short-Circuit fork() (fill-blank)" },
+      { id: "processes-matrix-EdStem SC10 F8 Pat", tiers: [1,2,3], label: "EdStem SC10 F8 (matrix)" },
+      { id: "processes-multi-select-Past Final · 26sp ", tiers: [1,2,3], label: "26sp Q5B (multi-select)" },
+      { id: "processes-process-click-Past Final · 26su ", tiers: [1,2,3], label: "26su Q3 (process-click)" },
+      { id: "processes-process-click-Past Final · 26wi ", tiers: [1,2,3], label: "26wi F9 (process-click)" },
+      { id: "processes-process-click-Procedural · fork/", tiers: [1,2,3], label: "fork/wait DAG (process-click)" }
+    ],
+    assembly: [
+      { id: "asm-buf-overflow-26au", tiers: [1,2,3], label: "26au Final Topic · Buffer Overflow (fill-blank)" },
+      { id: "asm-cond-jumps", tiers: [1,2,3], label: "Signed vs Unsigned Jumps (fill-blank)" },
+      { id: "asm-rec-frames-26wi", tiers: [1,2,3], label: "26wi M5 (fill-blank)" },
+      { id: "asm-rsp-stack", tiers: [1,2,3], label: "x86-64 Stack Frame (fill-blank)" },
+      { id: "assembly-code-fix-Past Final · 26wi ", tiers: [1,2,3], label: "26wi M4C (code-fix)" },
+      { id: "assembly-code-fix-Procedural · 26wi ", tiers: [1,2,3], label: "26wi M4C (code-fix)" },
+      { id: "assembly-fill-blank-Past Final · 26wi ", tiers: [2,3], label: "26wi M4 & M5 (fill-blank)" },
+      { id: "assembly-fill-blank-Procedural · x86-6", tiers: [1], label: "x86-64 Core (fill-blank)" },
+      { id: "assembly-short-answer-Past Final · 26wi ", tiers: [1,2,3], label: "26wi M3C (short-answer)" },
+      { id: "assembly-short-answer-Procedural · Stack", tiers: [1,2,3], label: "Stack Mechanics (short-answer)" }
+    ],
+    numrep: [
+      { id: "num-bitfield-26sp", tiers: [1,2,3], label: "26sp Q7 (fill-blank)" },
+      { id: "num-twos-wrap", tiers: [1,2,3], label: "Two's Complement & Wrap (fill-blank)" },
+      { id: "numrep-fill-blank-Past Final · 26wi ", tiers: [2,3], label: "26wi M1B (fill-blank)" },
+      { id: "numrep-fill-blank-Procedural · IEEE ", tiers: [1,2,3], label: "IEEE 754 (fill-blank)" },
+      { id: "numrep-multi-select-Past Final · 26wi ", tiers: [1,2,3], label: "26wi M1A (multi-select)" }
+    ],
+    cjava: [
+      { id: "cjava-gc-multi", tiers: [1,2,3], label: "GC & Memory Safety (multi-select)" },
+      { id: "cjava-matrix-EdStem SC10 Q7 Pat", tiers: [1,2,3], label: "EdStem SC10 Q7 (matrix)" },
+      { id: "cjava-obj-overhead", tiers: [1,2,3], label: "Java Object Header vs C Struct (fill-blank)" },
+      { id: "cjava-short-answer-Past Final · 26sp ", tiers: [1,2,3], label: "26sp Q3 (short-answer)" }
+    ]
+  };
+  const ANGLE_INFO = {};
+  Object.entries(ANGLES).forEach(([mod, list]) => list.forEach(x => { ANGLE_INFO[mod + ':' + x.id] = x; }));
 
   let state = {
     mode: 'study', // 'study' | 'mock'
@@ -1873,12 +1963,22 @@
     skills: {},
     seenStems: [],
     recentAngles: [],
+    recentMods: [],
     missedLog: [],
+    angles: {},      // 'mod:angle' -> { a, b, n, lastTs, S }
+    diff: {},        // 'mod:angle#tier' -> learned Elo difficulty
+    rampQueue: [],   // [{ mod, kind: 'worked'|'practice', sameAngle?, angle? }]
+    reviewQueue: [], // [{ mod, angle }] missed in a mock exam
+    sheetGaps: [],   // [{ mod, loc, takeaway, ts }] rules you missed, for your notes sheet
+    introStep: -99,
+    engineV: 0,
     ai: { enabled: false, provider: 'gemini', model: 'gemini-2.5-flash', endpoint: 'http://localhost:11434/v1/chat/completions', key: '' },
     items: [],
     cursor: 0,
     pendingLessonMod: null,
-    timerSec: 45 * 60,
+    lessonCtx: null,
+    viewing: null,
+    timerSec: 54 * 60,
     timerId: null
   };
 
@@ -1886,9 +1986,10 @@
     MODULES.forEach(m => {
       if (!state.skills[m.id]) {
         state.skills[m.id] = {
-          pL: 0.0,           // True cold start: 0% mastery!
-          elo: 950,          // Cold start Elo -> Tier 1 first
-          stabilityHrs: 0.35,// FSRS-5 overnight stability (hrs)
+          pL: 0.0,
+          prior: 0,          // mastery assumed for problem types not tried yet (seeded from older saves)
+          elo: 950,
+          stabilityHrs: 0.35,
           lastTs: 0,
           avgSec: m.paceSec,
           seenLesson: false,
@@ -1900,10 +2001,14 @@
   }
 
   function saveState() {
+    syncPL();
     try {
       localStorage.setItem(STORE_KEY, JSON.stringify({
         dark: state.dark, lockedMod: state.lockedMod, step: state.step,
-        skills: state.skills, seenStems: state.seenStems.slice(-160), recentAngles: state.recentAngles.slice(-12), missedLog: state.missedLog.slice(-12), ai: state.ai
+        skills: state.skills, seenStems: state.seenStems.slice(-160), recentAngles: state.recentAngles.slice(-12),
+        recentMods: state.recentMods.slice(-6), missedLog: state.missedLog.slice(-12), ai: state.ai,
+        angles: state.angles, diff: state.diff, rampQueue: state.rampQueue, reviewQueue: state.reviewQueue.slice(-30),
+        sheetGaps: state.sheetGaps.slice(-80), introStep: state.introStep, engineV: state.engineV
       }));
     } catch (e) {}
   }
@@ -1914,58 +2019,164 @@
       const raw = localStorage.getItem(STORE_KEY);
       if (raw) { Object.assign(state, JSON.parse(raw)); initSkills(); }
     } catch (e) {}
+    migrateState();
+    syncPL();
   }
 
-  // FSRS-5 Power-Law Retrievability R(t, S) = (1 + (19/81) * t / S)^(-0.5)
+  // Saves from the old engine only have one BKT number per module. Its estimate ran high, so
+  // carry over 60% of it as the assumed mastery of problem types not tried yet.
+  function migrateState() {
+    if (state.engineV >= 2) return;
+    MODULES.forEach(m => {
+      const sk = state.skills[m.id];
+      if (sk.attempts > 0) sk.prior = Math.min(0.5, (sk.pL || 0) * 0.6);
+      if (sk.elo > 1300) sk.elo = 1300;
+    });
+    (state.missedLog || []).forEach(s => {
+      const mm = /^(.*) \((.*)\)$/.exec(s);
+      if (!mm) return;
+      const mod = (MODULES.find(x => x.name === mm[1]) || {}).id;
+      if (mod && ANGLE_INFO[mod + ':' + mm[2]] && !state.reviewQueue.some(r => r.mod === mod && r.angle === mm[2])) state.reviewQueue.push({ mod, angle: mm[2] });
+    });
+    state.engineV = 2;
+  }
+
+  const angleKey = (mod, a) => mod + ':' + a;
+  const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
+  const examTs = () => Math.max(Date.now(), EXAM_EPOCH); // after the exam, project to "now"
+  const hrsToExam = () => Math.max(0, (EXAM_EPOCH - Date.now()) / 3600000);
+
+  function retentionAt(rec, ts) {
+    if (!rec || !rec.lastTs) return 1;
+    const dtHrs = Math.max(0, (ts - rec.lastTs) / 3600000);
+    return Math.pow(1 + FSRS_FACTOR * (dtHrs / Math.max(0.15, rec.S || 0.3)), FSRS_DECAY);
+  }
+  const angleEst = rec => rec.a / (rec.a + rec.b);
+
+  // Mastery assumed for a problem type not tried yet: some transfer from the module's tried types,
+  // kept small until at least two types have been tried so one lucky answer can't lift the whole module.
+  function unseenPrior(mod) {
+    const sk = state.skills[mod];
+    if (!sk.seenLesson) return 0;
+    const seen = ANGLES[mod].map(x => state.angles[angleKey(mod, x.id)]).filter(r => r && r.n > 0);
+    const transfer = seen.length ? 0.35 * Math.min(1, seen.length / 2) * seen.reduce((s, r) => s + angleEst(r), 0) / seen.length : 0;
+    return Math.max(0.05, sk.prior || 0, transfer);
+  }
+  // Probability of solving this problem type at time ts (forgetting only takes back 60% of what was learned).
+  function angleP(mod, a, ts) {
+    const rec = state.angles[angleKey(mod, a)];
+    if (!rec || !rec.n) return unseenPrior(mod);
+    return angleEst(rec) * (0.4 + 0.6 * retentionAt(rec, ts));
+  }
+  function moduleP(mod, ts) {
+    const list = ANGLES[mod];
+    return list.reduce((s, x) => s + angleP(mod, x.id, ts), 0) / list.length;
+  }
+  function moduleCoverage(mod) {
+    const list = ANGLES[mod];
+    return { seen: list.filter(x => (state.angles[angleKey(mod, x.id)] || {}).n > 0).length, total: list.length };
+  }
+  function syncPL() { const now = Date.now(); MODULES.forEach(m => { state.skills[m.id].pL = moduleP(m.id, now); }); }
+
+  // Kept for the AI prompt and older callers: module retention now, from its most recent problem type.
   function getRetrievability(sk) {
     if (!sk.lastTs) return sk.seenLesson ? 1.0 : 0.0;
     const dtHrs = Math.max(0, (Date.now() - sk.lastTs) / 3600000);
     return Math.pow(1 + FSRS_FACTOR * (dtHrs / Math.max(0.15, sk.stabilityHrs)), FSRS_DECAY);
   }
 
+  // Expected exam score: exam points × probability of solving each module's problems at exam time.
   function getProjectedScore() {
+    const t = examTs();
     let sum = 0, tot = 0;
-    MODULES.forEach(m => {
-      const sk = state.skills[m.id];
-      const ret = sk.attempts > 0 ? getRetrievability(sk) : 1.0;
-      sum += m.roi * (sk.pL * (0.35 + 0.65 * ret));
-      tot += m.roi;
-    });
+    MODULES.forEach(m => { sum += m.roi * moduleP(m.id, t); tot += m.roi; });
     return Math.round((sum / Math.max(1, tot)) * 100);
   }
+  function projectionUncertain() {
+    return MODULES.some(m => state.skills[m.id].seenLesson && state.skills[m.id].attempts < 4) || !MODULES.some(m => state.skills[m.id].attempts > 0);
+  }
 
-  function selectTier(elo) {
-    let bestT = 1, bestDiff = 999;
-    [1, 2, 3].forEach(t => {
-      const e = 1 / (1 + Math.pow(10, (TIER_ELO[t] - elo) / 400));
-      const d = Math.abs(e - 0.62);
-      if (d < bestDiff) { bestDiff = d; bestT = t; }
+  function itemRating(mod, a, t) {
+    const v = state.diff[angleKey(mod, a) + '#' + t];
+    return typeof v === 'number' ? v : TIER_ELO[t];
+  }
+  const eloP = (learner, item) => 1 / (1 + Math.pow(10, (item - learner) / 400));
+
+  // Pick the tier whose predicted success is closest to 70%, among the tiers this problem type exists at.
+  function selectTier(mod, a, minTier) {
+    const sk = state.skills[mod];
+    const info = a ? ANGLE_INFO[angleKey(mod, a)] : null;
+    const avail = info ? info.tiers : [1, 2, 3];
+    let cands = avail.filter(t => t >= (minTier || 1));
+    if (!cands.length) cands = avail;
+    let bestT = cands[0], bestD = 9;
+    cands.forEach(t => {
+      const d = Math.abs(eloP(sk.elo, a ? itemRating(mod, a, t) : TIER_ELO[t]) - TARGET_SUCCESS);
+      if (d < bestD) { bestD = d; bestT = t; }
     });
     return bestT;
   }
 
+  const nextIntro = () => INTRO_ORDER.find(id => !state.skills[id].seenLesson) || null;
+  // Items between introducing new modules: tighter when the exam is close so every module gets covered.
+  const introGap = () => hrsToExam() < 4 ? 3 : 5;
+
   function chooseNextModule() {
     if (state.lockedMod) return state.lockedMod;
-    // If any module is overdue on FSRS forgetting curve (<72% retrievability after being learned), review it first!
-    let best = MODULES[0], bestScore = -1e9;
-    const unlearned = MODULES.filter(m => !state.skills[m.id].seenLesson).sort((a, b) => a.order - b.order);
-    const nextNewId = unlearned.length ? unlearned[0].id : null;
-
-    for (const m of MODULES) {
-      const sk = state.skills[m.id];
-      const ret = sk.attempts > 0 ? getRetrievability(sk) : 1.0;
-      const eff = sk.pL * ret;
-      const upside = m.roi * m.freq * (1 - eff);
-      const forgetBoost = (sk.attempts > 0 && ret < 0.75) ? 1.6 : 1.0;
-      const speedPen = (sk.attempts > 0 && sk.avgSec > m.paceSec * 1.15) ? 1.2 : 1.0;
-      const prereqBoost = (m.id === nextNewId) ? 1.35 : (!sk.seenLesson ? 0.45 : 1.0);
-      const learnedCnt = MODULES.filter(x => state.skills[x.id].seenLesson).length;
-      const cdWindow = Math.min(8, Math.max(3, learnedCnt - 1));
-      const cooldown = (state.step - sk.lastStep) < cdWindow ? 0.10 : 1.0;
-      const sc = upside * forgetBoost * speedPen * prereqBoost * cooldown + Math.random() * 0.25;
-      if (sc > bestScore) { bestScore = sc; best = m; }
+    const intro = nextIntro();
+    const started = MODULES.filter(m => state.skills[m.id].seenLesson);
+    if (intro && (!started.length || state.step - state.introStep >= introGap())) return intro;
+    if (!started.length) return intro || MODULES[0].id;
+    const t = examTs();
+    const recent = state.recentMods.slice(-2);
+    let best = started[0].id, bestV = -1e9;
+    for (const m of started) {
+      // Exam points one more item here can add. Problem types in a module share most of their concepts,
+      // so each carries roi / sqrt(number of types); the next item goes to the type with the biggest gap.
+      const gap = Math.max(...ANGLES[m.id].map(x => TARGET_P - angleP(m.id, x.id, t)));
+      const gain = (m.roi * m.freq / Math.sqrt(ANGLES[m.id].length)) * Math.max(0, gap);
+      // Floor: a module practised less than 60% of its fair share (by exam points) gets a boost, so none is starved.
+      const behind = state.skills[m.id].attempts < 0.6 * (m.roi / 100) * state.step ? 1.6 : 1;
+      const v = gain * behind * (recent.includes(m.id) ? 0.6 : 1) + Math.random() * 0.15;
+      if (v > bestV) { bestV = v; best = m.id; }
     }
-    return best.id;
+    return best;
+  }
+
+  // Within a module, pick the problem type with the biggest gap to mastery at exam time; untried types first.
+  function chooseAngle(mod, needTier) {
+    const t = examTs();
+    const recentA = state.recentAngles.slice(-3);
+    let best = ANGLES[mod][0].id, bestV = -1e9;
+    for (const x of ANGLES[mod]) {
+      if (needTier && !x.tiers.includes(needTier)) continue;
+      const rec = state.angles[angleKey(mod, x.id)];
+      let v = (TARGET_P - angleP(mod, x.id, t)) + ((!rec || !rec.n) ? 0.25 : 0) + Math.random() * 0.1;
+      if (recentA.includes(x.id)) v *= 0.4;
+      if (v > bestV) { bestV = v; best = x.id; }
+    }
+    return best;
+  }
+
+  function rememberStem(q) {
+    state.seenStems.push(q.moduleId + '|' + q.format + '|' + q.stem.slice(0, 140));
+    if (state.seenStems.length > 160) state.seenStems.shift();
+    state.recentAngles.push(q.angleId || (q.moduleId + '-' + q.format));
+    if (state.recentAngles.length > 12) state.recentAngles.shift();
+  }
+
+  // Build a problem of one specific type. Generators are cheap (~2µs), so sample until the type matches.
+  function buildAngle(mod, a, tier) {
+    let fallback = null;
+    for (let i = 0; i < 1500; i++) {
+      const q = buildProblem(mod, 'all', tier);
+      if (q.angleId !== a) continue;
+      if (!fallback) fallback = q;
+      const sig = q.moduleId + '|' + q.format + '|' + q.stem.slice(0, 140);
+      if (!state.seenStems.includes(sig) || i > 1000) { rememberStem(q); return q; }
+    }
+    if (fallback) { rememberStem(fallback); return fallback; }
+    return synthesizeUnique(mod, 'all', tier);
   }
 
   // Generate unique non-repeating problem variant (angle cooldown + 160-stem ring buffer)
@@ -1979,15 +2190,51 @@
       const aId = q.angleId || (q.moduleId + '-' + q.format);
       const freshStem = !state.seenStems.includes(sig);
       const freshAngle = !recentA.includes(aId) || tries >= 10;
-      if (freshStem && freshAngle) {
-        state.seenStems.push(sig);
-        if (state.seenStems.length > 160) state.seenStems.shift();
-        state.recentAngles.push(aId);
-        if (state.recentAngles.length > 12) state.recentAngles.shift();
-        return q;
-      }
+      if (freshStem && freshAngle) { rememberStem(q); return q; }
     }
     return fallback || q;
+  }
+
+  // Update mastery, retention and Elo after a graded answer.
+  function learnFrom(entry, ratio, elapsedSec) {
+    const q = entry.q, mod = q.moduleId, sk = state.skills[mod], now = Date.now();
+    const m = MODULES.find(x => x.id === mod);
+    sk.attempts += 1;
+    sk.lastStep = state.step;
+    sk.lastTs = now;
+    sk.seenLesson = true;
+    sk.avgSec = sk.attempts === 1 ? elapsedSec : Math.round(0.65 * sk.avgSec + 0.35 * elapsedSec);
+    if (ratio >= 0.85) sk.stabilityHrs = Math.min(96, Math.max(0.4, sk.stabilityHrs * (elapsedSec <= m.paceSec ? 2.3 : 1.6)));
+    else if (ratio < 0.5) sk.stabilityHrs = 0.3;
+
+    const info = ANGLE_INFO[angleKey(mod, q.angleId)];
+    let itemD = TIER_ELO[q.tier] || 1080;
+    if (info && !q.isAi) {
+      const k = angleKey(mod, q.angleId);
+      const rec = state.angles[k] || (state.angles[k] = { a: 0.5, b: 1.5, n: 0, lastTs: 0, S: 0 });
+      if (!rec.n) rec.S = ratio >= 0.85 ? 1.5 : ratio >= 0.5 ? 0.75 : 0.3;
+      else {
+        const gap = Math.max(0, (now - rec.lastTs) / 3600000);
+        if (ratio >= 0.85) rec.S = Math.min(96, rec.S * (1.6 + 1.4 * Math.min(1, gap / Math.max(0.15, rec.S))));
+        else if (ratio >= 0.5) rec.S = Math.min(96, rec.S * 1.1);
+        else rec.S = Math.max(0.3, rec.S * 0.5);
+      }
+      rec.a = 0.8 * rec.a + ratio;
+      rec.b = 0.8 * rec.b + (1 - ratio);
+      rec.n += 1;
+      rec.lastTs = now;
+      itemD = itemRating(mod, q.angleId, q.tier);
+      const p = eloP(sk.elo, itemD);
+      state.diff[k + '#' + q.tier] = Math.round(clamp(itemD - 24 * (ratio - p), 700, 1800));
+    }
+    const p = eloP(sk.elo, itemD);
+    const K = Math.max(32, 120 - 8 * (sk.attempts - 1));
+    sk.elo = Math.round(clamp(sk.elo + K * (ratio - p), 700, 1800));
+
+    state.recentMods.push(mod);
+    if (state.recentMods.length > 6) state.recentMods.shift();
+    state.step += 1;
+    syncPL();
   }
 
   // =========================================================================
@@ -2044,7 +2291,7 @@ Return ONLY valid JSON matching this schema (no markdown fences):
   // Start generating the question for a module in the background, so Next doesn't wait on the model.
   function startAiPrefetch(modId) {
     if (!aiIsOn() || state.mode !== 'study' || !modId) return;
-    const tier = selectTier(state.skills[modId].elo);
+    const tier = selectTier(modId);
     if (aiPrefetch && aiPrefetch.modId === modId && aiPrefetch.tier === tier) return;
     cancelAiPrefetch();
     const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
@@ -2161,14 +2408,61 @@ Return ONLY valid JSON matching this schema (no markdown fences):
     return {};
   }
 
+  // The answer that earns full marks. Used for worked examples (and by the self-tests).
+  function correctAnswerFor(q) {
+    if (q.format === 'fill-blank' || q.format === 'code-fix' || q.format === 'heap-diagram') {
+      const a = {}; q.fields.forEach(f => { a[f.id] = f.accepted[0]; }); return a;
+    }
+    if (q.format === 'multi-select') return q.options.filter(o => o.correct).map(o => o.id);
+    if (q.format === 'matrix') { const a = {}; q.rows.forEach((r, i) => { a[i] = r.ans; }); return a; }
+    if (q.format === 'short-answer') return { text: q.model || '', override: true };
+    if (q.format === 'struct-grid') {
+      const cells = new Array(q.gridLen).fill('');
+      for (let i = 0; i < q.total; i++) cells[i] = q.truth[i];
+      return { cells, brush: q.fields[0].name, internal: String(q.internal), ext: String(q.ext), total: String(q.total), minTotal: String(q.minTotal),
+        canShrink: q.canShrink ? 'Yes' : 'No', followUp: q.followUp ? q.followUp.accepted[0] : '' };
+    }
+    if (q.format === 'process-click') return q.rows.map(r => ({ choice: r.possible ? 'possible' : 'impossible', tokenIdx: r.possible ? -1 : r.firstInvalid }));
+    return {};
+  }
+
+  // Seconds actually spent on this item (summed over every time it was on screen).
+  function elapsedFor(entry) {
+    let ms = entry.spentMs || 0;
+    if (state.viewing && state.viewing.entry === entry) ms += Date.now() - state.viewing.t0;
+    return ms > 0 ? Math.min(480, Math.max(3, ms / 1000)) : 60;
+  }
+
   function gradeEntry(entry) {
+    const q = entry.q;
+    // AI answer keys are unverified: keep enough to undo this grade if the key turns out to be wrong.
+    if (q.isAi) entry.undo = { sk: { ...state.skills[q.moduleId] }, missed: null };
+    const elapsedSec = elapsedFor(entry);
+    scoreEntry(entry);
+    const score = entry.score;
+    if (score < q.pts * 0.85) {
+      const mObj = MODULES.find(x => x.id === q.moduleId);
+      state.missedLog.push(`${mObj ? mObj.name : q.moduleId} (${q.angleId || q.format})`);
+      if (entry.undo) entry.undo.missed = state.missedLog[state.missedLog.length - 1];
+      if (state.missedLog.length > 12) state.missedLog.shift();
+      if (!q.isAi && (q.hintLoc || q.takeaway)) {
+        state.sheetGaps = state.sheetGaps.filter(g => !(g.loc === q.hintLoc && g.takeaway === q.takeaway));
+        state.sheetGaps.push({ mod: q.moduleId, loc: q.hintLoc || '', takeaway: q.takeaway || '', ts: Date.now() });
+        if (state.sheetGaps.length > 80) state.sheetGaps.shift();
+      }
+    }
+    const ratio = Math.max(0, Math.min(1, score / Math.max(1, q.pts)));
+    learnFrom(entry, ratio, elapsedSec);
+    saveState();
+  }
+
+  // Score an answer and build its feedback. Changes nothing outside the entry.
+  function scoreEntry(entry) {
     const q = entry.q;
     const ans = entry.answer;
     let score = 0;
     let details = [];
     const basePts = q.examFollowUp ? Math.max(2, q.pts - 2) : q.pts;
-    // AI answer keys are unverified: keep enough to undo this grade if the key turns out to be wrong.
-    if (q.isAi) entry.undo = { sk: { ...state.skills[q.moduleId] }, missed: null };
 
     if (q.format === 'fill-blank' || q.format === 'code-fix' || q.format === 'heap-diagram') {
       const perField = basePts / q.fields.length;
@@ -2247,52 +2541,6 @@ Return ONLY valid JSON matching this schema (no markdown fences):
     entry.maxPts = q.pts;
     entry.feedbackHtml = details.join('') + `<div class="mt-1.5 text-slate-300">${fmtInline(q.explain)}</div>`;
     if (q.isAi) entry.feedbackHtml = `<div class="mb-1 text-amber-300 font-semibold">⚠ AI-generated answer key, not verified. If you're sure you were right, use "Don't count this".</div>` + entry.feedbackHtml;
-
-
-    if (score < q.pts * 0.85) {
-      const mObj = MODULES.find(x => x.id === q.moduleId);
-      state.missedLog.push(`${mObj ? mObj.name : q.moduleId} (${q.angleId || q.format})`);
-      if (entry.undo) entry.undo.missed = state.missedLog[state.missedLog.length - 1];
-      if (state.missedLog.length > 12) state.missedLog.shift();
-    }
-    // Zero-Prior BKT + FSRS-5 + Elo Update
-    const sk = state.skills[q.moduleId];
-    const ratio = Math.max(0, Math.min(1, score / Math.max(1, q.pts)));
-    const elapsedSec = entry.startedAt ? Math.min(480, Math.max(3, (Date.now() - entry.startedAt) / 1000)) : 60;
-    sk.attempts += 1;
-    sk.lastStep = state.step;
-    sk.lastTs = Date.now();
-    sk.seenLesson = true;
-    sk.avgSec = sk.attempts === 1 ? elapsedSec : Math.round(0.65 * sk.avgSec + 0.35 * elapsedSec);
-
-    // Calibrated BKT (prevents 1-question mastery jumps; requires ~3-4 strong solves across Tiers 1->3)
-    const pG = q.tier === 1 ? 0.22 : q.tier === 2 ? 0.14 : 0.08;
-    const pS = 0.10;
-    const pT = 0.14;
-    const pL = Math.max(0.05, sk.pL);
-    const postC = (pL * (1 - pS)) / Math.max(1e-6, pL * (1 - pS) + (1 - pL) * pG);
-    const postW = (pL * pS) / Math.max(1e-6, pL * pS + (1 - pL) * (1 - pG));
-    const pPost = ratio * postC + (1 - ratio) * postW;
-    const rawNext = pPost + (1 - pPost) * pT;
-    const maxStep = ratio >= 0.85 ? 0.26 : 0.12;
-    sk.pL = Math.max(0.02, Math.min(0.99, ratio >= 0.5 ? Math.min(sk.pL + maxStep, rawNext) : rawNext));
-
-    // Calibrated Elo (fast early convergence so strong solves escalate Tier 1 -> 2 -> 3)
-    const b = TIER_ELO[q.tier] || 1120;
-    const exp = 1 / (1 + Math.pow(10, (b - sk.elo) / 400));
-    const K = sk.attempts <= 4 ? 170 : 95;
-    sk.elo = Math.round(Math.max(850, Math.min(1600, sk.elo + K * (ratio - exp))));
-
-    if (ratio >= 0.85) {
-      const fast = elapsedSec <= MODULES.find(x => x.id === q.moduleId).paceSec;
-      sk.stabilityHrs = Math.min(24, Math.max(0.4, sk.stabilityHrs * (fast ? 2.3 : 1.6)));
-    } else if (ratio >= 0.5) {
-      sk.stabilityHrs = Math.max(0.3, sk.stabilityHrs * 0.9);
-    } else {
-      sk.stabilityHrs = 0.2; // Re-test within ~15 min
-    }
-    state.step += 1;
-    saveState();
   }
 
   const $ = id => document.getElementById(id);
@@ -2339,10 +2587,11 @@ Return ONLY valid JSON matching this schema (no markdown fences):
   }
 
   function updateTopBar() {
+    syncPL();
     const diff = Math.max(0, EXAM_EPOCH - Date.now());
     const h = Math.floor(diff / 3600000), m = Math.floor((diff % 3600000) / 60000);
     $('exam-countdown').textContent = diff > 0 ? `${h}h ${m}m to Final` : 'Exam Time!';
-    $('proj-score').textContent = `${getProjectedScore()} / 100`;
+    $('proj-score').textContent = `${getProjectedScore()} / 100${projectionUncertain() ? ' ±' : ''}`;
     syncModuleBar();
   }
 
@@ -2655,6 +2904,13 @@ Return ONLY valid JSON matching this schema (no markdown fences):
     if (!entry) return;
     const q = entry.q;
     const mod = MODULES.find(m => m.id === q.moduleId);
+    // Track time actually spent on each item (mock exams let you jump between items).
+    const nowT = Date.now();
+    if (state.viewing && state.viewing.entry !== entry) {
+      state.viewing.entry.spentMs = (state.viewing.entry.spentMs || 0) + (nowT - state.viewing.t0);
+      state.viewing = null;
+    }
+    if (!state.viewing && !entry.graded) state.viewing = { entry, t0: nowT };
     $('lesson-card').classList.add('hidden');
     $('results-card').classList.add('hidden');
     $('workspace-card').classList.remove('hidden');
@@ -2667,7 +2923,7 @@ Return ONLY valid JSON matching this schema (no markdown fences):
     if (q.code) { $('q-code').textContent = q.code; $('q-code').classList.remove('hidden'); }
     else $('q-code').classList.add('hidden');
 
-    $('hint-loc').textContent = q.hintLoc;
+    $('hint-loc').textContent = /Side [12]/.test(q.hintLoc || '') ? '📄 Your sheet: ' + q.hintLoc : (q.hintLoc || '');
     $('hint-clue').innerHTML = fmtInline(q.hintClue);
     $('hint-box').classList.add('hidden');
 
@@ -2677,13 +2933,14 @@ Return ONLY valid JSON matching this schema (no markdown fences):
     if (entry.graded && state.mode === 'study') {
       fb.classList.remove('hidden');
       const full = entry.score >= entry.maxPts * 0.85;
-      fb.className = `mt-4 rounded-xl p-4 border ${full ? 'bg-emerald-950/35 border-emerald-500/40' : 'bg-rose-950/35 border-rose-500/40'}`;
-      $('fb-title').textContent = entry.voided ? 'Not counted' : (full ? 'Correct!' : 'Review & Fix');
-      $('fb-score').textContent = entry.voided ? 'Not counted' : `${entry.score} / ${entry.maxPts} pts`;
-      $('fb-score').className = `px-2.5 py-0.5 rounded text-xs font-extrabold ${full ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white'}`;
+      const tone = entry.worked ? 'bg-indigo-950/40 border-indigo-500/40' : full ? 'bg-emerald-950/35 border-emerald-500/40' : 'bg-rose-950/35 border-rose-500/40';
+      fb.className = `mt-4 rounded-xl p-4 border ${tone}`;
+      $('fb-title').textContent = entry.worked ? 'Worked example: read each step, then try one yourself (Next →)' : entry.voided ? 'Not counted' : (full ? 'Correct!' : 'Review & Fix');
+      $('fb-score').textContent = entry.worked ? 'Not graded' : entry.voided ? 'Not counted' : `${entry.score} / ${entry.maxPts} pts`;
+      $('fb-score').className = `px-2.5 py-0.5 rounded text-xs font-extrabold ${entry.worked ? 'bg-indigo-600 text-white' : full ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white'}`;
       $('fb-body').innerHTML = entry.feedbackHtml;
       $('fb-takeaway').innerHTML = fmtInline(q.takeaway);
-      $('btn-fb-teach').classList.toggle('hidden', full);
+      $('btn-fb-teach').classList.toggle('hidden', full || !!entry.worked);
       $('btn-fb-void').classList.toggle('hidden', !q.isAi || !!entry.voided);
     } else {
       fb.classList.add('hidden');
@@ -2702,16 +2959,53 @@ Return ONLY valid JSON matching this schema (no markdown fences):
     updateTopBar();
   }
 
+  // What to study next: a new module's ramp first, then angles missed in a mock exam, then the scheduler.
+  function nextStudyPlan(forceMod) {
+    if (forceMod) return { mod: forceMod };
+    const lock = state.lockedMod;
+    const ri = state.rampQueue.findIndex(r => !lock || r.mod === lock);
+    if (ri >= 0) return state.rampQueue.splice(ri, 1)[0];
+    const vi = state.reviewQueue.findIndex(r => (!lock || r.mod === lock) && state.skills[r.mod] && state.skills[r.mod].seenLesson);
+    if (vi >= 0) { const r = state.reviewQueue.splice(vi, 1)[0]; return { mod: r.mod, angle: r.angle, review: true }; }
+    if (state.plannedMod) return { mod: state.plannedMod, planned: true };
+    return { mod: chooseNextModule() };
+  }
+
+  function pushItem(q, extra) {
+    state.items.push(Object.assign({ q, answer: defaultAnswerFor(q), graded: false, score: 0, maxPts: q.pts, feedbackHtml: '' }, extra || {}));
+    state.cursor = state.items.length - 1;
+  }
+
   async function launchNextStudyItem(forceMod) {
     const mySeq = ++activeLaunchSeq;
     abortForegroundAi();
-    const mId = forceMod || state.plannedMod || chooseNextModule();
+    const plan = nextStudyPlan(forceMod);
     state.plannedMod = null;
+    const mId = plan.mod;
     const sk = state.skills[mId];
     if (!sk.seenLesson) { showLesson(mId); return; } // any prefetch for mId stays alive for after the lesson
-    const tier = selectTier(sk.elo);
+
+    // Worked example: a real problem shown solved, not graded.
+    if (plan.kind === 'worked') {
+      const angle = plan.angle || chooseAngle(mId, 1);
+      const q = buildAngle(mId, angle, selectTier(mId, angle, 2));
+      const next = state.rampQueue.find(r => r.mod === mId && r.sameAngle && !r.angle);
+      if (next) next.angle = angle;
+      const entry = { q, answer: correctAnswerFor(q), fuAns: q.examFollowUp ? q.examFollowUp.ans : null, graded: false, score: 0, maxPts: q.pts, feedbackHtml: '', worked: true };
+      scoreEntry(entry);
+      state.items.push(entry);
+      state.cursor = state.items.length - 1;
+      saveState();
+      renderWorkspace();
+      return;
+    }
+
+    const angle = plan.angle || chooseAngle(mId);
+    const minTier = plan.kind === 'practice' ? 2 : 1;
     let q = null;
-    if (aiIsOn()) {
+    // Live AI only for ordinary scheduled items; ramps and reviews need a specific problem type.
+    if (aiIsOn() && !plan.kind && !plan.review) {
+      const tier = selectTier(mId);
       let pending;
       if (aiPrefetch && aiPrefetch.modId === mId) {
         pending = aiPrefetch.promise;
@@ -2732,9 +3026,9 @@ Return ONLY valid JSON matching this schema (no markdown fences):
       else if (r.q) q = r.q;
       else if (r.err !== 'Cancelled') showToast('AI fallback → Procedural (' + r.err + ')');
     }
-    if (!q) q = synthesizeUnique(mId, 'all', tier);
-    state.items.push({ q, answer: defaultAnswerFor(q), graded: false, score: 0, maxPts: q.pts, feedbackHtml: '', startedAt: Date.now() });
-    state.cursor = state.items.length - 1;
+    if (!q) q = buildAngle(mId, angle, selectTier(mId, angle, minTier));
+    pushItem(q);
+    saveState();
     renderWorkspace();
   }
 
@@ -2749,17 +3043,19 @@ Return ONLY valid JSON matching this schema (no markdown fences):
 
     if (mode === 'study') { launchNextStudyItem(); return; }
 
+    // 12 items, weighted by exam points, covering all 9 modules.
     const mockPlan = [
       ['caching', 'fill-blank', 2], ['caching', 'matrix', 3], ['vm', 'fill-blank', 2],
       ['vm', 'matrix', 3], ['heap', 'heap-diagram', 2], ['heap', 'code-fix', 2],
-      ['processes', 'process-click', 3], ['structs', 'struct-grid', 2],
-      ['pointers', 'fill-blank', 2], ['cjava', 'matrix', 2]
+      ['processes', 'process-click', 3], ['structs', 'struct-grid', 2], ['assembly', 'all', 2],
+      ['pointers', 'all', 2], ['numrep', 'all', 2], ['cjava', 'all', 2]
     ];
     mockPlan.forEach(([m, f, t]) => {
       const q = synthesizeUnique(m, f, t);
-      state.items.push({ q, answer: defaultAnswerFor(q), graded: false, score: 0, maxPts: q.pts, feedbackHtml: '', startedAt: Date.now() });
+      state.items.push({ q, answer: defaultAnswerFor(q), graded: false, score: 0, maxPts: q.pts, feedbackHtml: '' });
     });
-    state.timerSec = 45 * 60;
+    state.viewing = null;
+    state.timerSec = 54 * 60;
     const tick = () => {
       $('exam-timer').textContent = `${String(Math.floor(state.timerSec / 60)).padStart(2, '0')}:${String(state.timerSec % 60).padStart(2, '0')}`;
     };
@@ -2771,7 +3067,16 @@ Return ONLY valid JSON matching this schema (no markdown fences):
   function submitMock() {
     clearInterval(state.timerId);
     let earned = 0, max = 0;
-    state.items.forEach(e => { if (!e.graded) gradeEntry(e); earned += e.score; max += e.maxPts; });
+    state.items.forEach(e => {
+      if (!e.graded) gradeEntry(e);
+      earned += e.score; max += e.maxPts;
+      // Missed problem types come back first in Study.
+      const q = e.q;
+      if (e.score < e.maxPts * 0.85 && !q.isAi && ANGLE_INFO[angleKey(q.moduleId, q.angleId)] && !state.reviewQueue.some(r => r.mod === q.moduleId && r.angle === q.angleId))
+        state.reviewQueue.push({ mod: q.moduleId, angle: q.angleId });
+    });
+    state.viewing = null;
+    saveState();
     earned = Math.round(earned * 10) / 10;
     $('workspace-card').classList.add('hidden');
     $('exam-banner').classList.add('hidden');
@@ -2792,13 +3097,15 @@ Return ONLY valid JSON matching this schema (no markdown fences):
     $('progress-body').innerHTML = MODULES.map(m => {
       const sk = state.skills[m.id];
       const pct = Math.round(sk.pL * 100);
+      const pctExam = Math.round(moduleP(m.id, examTs()) * 100);
+      const cov = moduleCoverage(m.id);
       const col = pct >= 80 ? 'bg-emerald-500' : pct >= 40 ? 'bg-amber-500' : 'bg-rose-500';
       const locked = state.lockedMod === m.id;
       return `<div class="p-3 rounded-xl bg-slate-950 border ${locked ? 'border-purple-500' : 'border-slate-800'}">
         <div class="flex items-center justify-between gap-2 text-xs font-bold mb-1.5">
           <span class="text-white">${m.name} <span class="text-slate-500 font-normal">(${m.roi} pts)</span></span>
           <div class="flex items-center gap-2">
-            <span class="text-slate-300">${pct}%</span>
+            <span class="text-slate-300" title="Now · projected at exam time · problem types tried">${pct}% now · ${pctExam}% at exam · ${cov.seen}/${cov.total} types</span>
             <button data-focus="${m.id}" class="prog-focus px-2.5 py-0.5 rounded bg-husky-600 text-white text-[11px] hover:bg-husky-500">${locked ? 'Focused' : 'Focus'}</button>
           </div>
         </div>
@@ -2831,15 +3138,28 @@ Return ONLY valid JSON matching this schema (no markdown fences):
     const mId = state.pendingLessonMod;
     if (!mId) return;
     const sk = state.skills[mId];
-    sk.seenLesson = true;
-    if (sk.pL === 0) sk.pL = 0.15;
+    const ctx = state.lessonCtx && state.lessonCtx.mod === mId ? state.lessonCtx : null;
+    state.lessonCtx = null;
+    if (!sk.seenLesson || sk.attempts === 0) {
+      // New module: worked example, the same problem type yourself, then another type.
+      sk.seenLesson = true;
+      state.introStep = state.step;
+      state.rampQueue = state.rampQueue.filter(r => r.mod !== mId);
+      state.rampQueue.unshift({ mod: mId, kind: 'worked' }, { mod: mId, kind: 'practice', sameAngle: true }, { mod: mId, kind: 'practice' });
+    } else if (ctx && ctx.angle) {
+      // Re-read after a miss: see that problem type solved, then try it again.
+      state.rampQueue.unshift({ mod: mId, kind: 'worked', angle: ctx.angle }, { mod: mId, kind: 'practice', angle: ctx.angle });
+    }
     saveState();
-    launchNextStudyItem(mId);
+    if (state.mode !== 'study') { startMode('study'); return; }
+    launchNextStudyItem();
   });
   $('btn-lesson-skip').addEventListener('click', () => {
     const mId = state.pendingLessonMod;
     if (!mId) return;
+    if (!state.skills[mId].seenLesson) state.introStep = state.step;
     state.skills[mId].seenLesson = true;
+    state.lessonCtx = null;
     saveState();
     launchNextStudyItem(mId);
   });
@@ -2849,7 +3169,7 @@ Return ONLY valid JSON matching this schema (no markdown fences):
     if (!e || e.graded) return;
     gradeEntry(e);
     // While the student reads feedback, pick the next module now and generate its AI question in the background.
-    if (state.mode === 'study' && aiIsOn() && state.cursor === state.items.length - 1) {
+    if (state.mode === 'study' && aiIsOn() && state.cursor === state.items.length - 1 && !state.rampQueue.length && !state.reviewQueue.length) {
       state.plannedMod = chooseNextModule();
       startAiPrefetch(state.plannedMod);
     }
@@ -2884,8 +3204,14 @@ Return ONLY valid JSON matching this schema (no markdown fences):
   });
   $('btn-prev').addEventListener('click', () => { if (state.cursor > 0) { state.cursor -= 1; renderWorkspace(); } });
   $('btn-hint').addEventListener('click', () => $('hint-box').classList.toggle('hidden'));
-  $('btn-review-concept').addEventListener('click', () => { const e = state.items[state.cursor]; if (e) showLesson(e.q.moduleId); });
-  $('btn-fb-teach').addEventListener('click', () => { const e = state.items[state.cursor]; if (e) showLesson(e.q.moduleId); });
+  function reteach() {
+    const e = state.items[state.cursor];
+    if (!e) return;
+    state.lessonCtx = { mod: e.q.moduleId, angle: (!e.q.isAi && ANGLE_INFO[angleKey(e.q.moduleId, e.q.angleId)]) ? e.q.angleId : null };
+    showLesson(e.q.moduleId);
+  }
+  $('btn-review-concept').addEventListener('click', reteach);
+  $('btn-fb-teach').addEventListener('click', reteach);
 
   $('btn-progress').addEventListener('click', () => { renderProgress(); $('progress-modal').classList.remove('hidden'); });
   $('btn-close-progress').addEventListener('click', () => $('progress-modal').classList.add('hidden'));
@@ -2893,6 +3219,8 @@ Return ONLY valid JSON matching this schema (no markdown fences):
   $('btn-reset').addEventListener('click', () => {
     clearInterval(state.timerId);
     state.lockedMod = null; state.step = 0; state.skills = {}; state.seenStems = [];
+    state.angles = {}; state.diff = {}; state.rampQueue = []; state.reviewQueue = []; state.sheetGaps = [];
+    state.recentMods = []; state.recentAngles = []; state.missedLog = []; state.introStep = -99;
     initSkills(); saveState(); $('progress-modal').classList.add('hidden'); startMode('study');
     showToast('Reset to 0%');
   });
@@ -2980,7 +3308,7 @@ Return ONLY valid JSON matching this schema (no markdown fences):
   });
   $('btn-copy-ai-prompt').addEventListener('click', () => {
     const mId = state.lockedMod || chooseNextModule();
-    const prompt = buildAdaptivePrompt(mId, selectTier(state.skills[mId].elo));
+    const prompt = buildAdaptivePrompt(mId, selectTier(mId));
     if (navigator.clipboard) navigator.clipboard.writeText(prompt).then(() => showToast('Adaptive prompt copied!'));
     else showToast('Prompt ready in console');
   });
@@ -2993,6 +3321,12 @@ Return ONLY valid JSON matching this schema (no markdown fences):
     else if (k === 'h') $('hint-box').classList.toggle('hidden');
     else if (k === 't') { const ent = state.items[state.cursor]; if (ent && state.mode === 'study') showLesson(ent.q.moduleId); }
   });
+
+  // Test hook: only on ?debug URLs.
+  if (/[?&]debug\b/.test(location.search)) {
+    window.__studio = { state, MODULES, ANGLES, ANGLE_INFO, buildProblem, buildAngle, chooseNextModule, chooseAngle, selectTier, moduleP, getProjectedScore,
+      correctAnswerFor, scoreEntry, gradeEntry, learnFrom, launchNextStudyItem, startMode, submitMock, renderWorkspace, examTs, EXAM_FOLLOWUPS };
+  }
 
   loadState();
   syncAiModalUI();

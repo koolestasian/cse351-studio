@@ -112,9 +112,11 @@
         <span id="fb-score" class="px-2.5 py-0.5 rounded text-xs font-extrabold"></span>
       </div>
       <div id="fb-body" class="text-xs sm:text-sm leading-relaxed space-y-1.5"></div>
+      <div id="fb-explain" class="hidden mt-2 p-2.5 rounded-lg bg-slate-950/70 border border-emerald-500/30 text-xs sm:text-sm text-emerald-100 whitespace-pre-wrap"></div>
       <div class="mt-3 pt-2.5 border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs">
         <span id="fb-takeaway" class="text-purple-200 font-medium"></span>
         <div class="flex flex-wrap items-center gap-2">
+          <button id="btn-fb-explain" class="hidden shrink-0 px-3 py-1 rounded-lg font-bold bg-emerald-600/20 text-emerald-200 border border-emerald-500/40 hover:bg-emerald-600/30" title="Ask your AI model to explain this mistake against the verified key">Explain my mistake (AI)</button>
           <button id="btn-fb-void" class="hidden shrink-0 px-3 py-1 rounded-lg font-bold bg-slate-800 text-slate-200 border border-slate-600 hover:bg-slate-700" title="Undo this grade's effect on your mastery">AI key wrong? Don't count this</button>
           <button id="btn-fb-teach" class="hidden shrink-0 px-3 py-1 rounded-lg font-extrabold bg-indigo-600 text-white hover:bg-indigo-500">Review Concept &amp; Retry &rarr;</button>
         </div>
@@ -452,6 +454,164 @@
   // =========================================================================
   // PROCEDURAL MULTI-FORMAT EXAM-HARD GENERATORS (Zero Spoilers, All Tiers)
   // =========================================================================
+  // =========================================================================
+  // PARAMETERISED PROBLEM TYPES
+  // Each is split into gen(tier) → numbers, check(obj) → numbers or null, and build(numbers) → problem.
+  // Tier changes the number ranges (1 = foundational, 3 = past-final traps). The AI layer may choose
+  // the numbers instead of gen(), but build() always computes the answer key, so keys stay verified.
+  // =========================================================================
+  const isInt = (x, lo, hi) => Number.isInteger(x) && x >= lo && x <= hi;
+  const T_NAME = { 1: 'char', 2: 'short', 4: 'int', 8: 'long' };
+  const PARAM_SPECS = {
+    'caching:cache-live-trace': {
+      schema: '{"E": 1 or 2 (ways), "baseSet": 0-3, "t1": 1-3 (first tag), "extra": true/false (add a 5th access)}',
+      gen: tier => ({ E: tier === 1 ? 1 : tier === 2 ? pick([1, 2]) : 2, baseSet: randInt(0, 3), t1: randInt(1, 3), extra: tier === 3 }),
+      check: o => (o && (o.E === 1 || o.E === 2) && isInt(o.baseSet, 0, 3) && isInt(o.t1, 1, 3)) ? { E: o.E, baseSet: o.baseSet, t1: o.t1, extra: !!o.extra } : null,
+      build: (p, tier) => {
+        const { E, baseSet, t1 } = p, t2 = t1 + 1, S = 4;
+        const seq = [
+          (t1 << 4) | (baseSet << 2) | 0,
+          (t1 << 4) | (baseSet << 2) | 2, // spatial hit
+          (t2 << 4) | (baseSet << 2) | 0, // miss (evicts in DM, fills 2nd way in 2-way)
+          (t1 << 4) | (baseSet << 2) | 1  // conflict miss in DM, HIT in 2-way
+        ];
+        if (p.extra) seq.push((t2 << 4) | (baseSet << 2) | 3);
+        const sets = Array.from({ length: S }, () => []);
+        const outcomes = seq.map(a => {
+          const lines = sets[(a >> 2) & 3], tag = a >> 4, hitIdx = lines.indexOf(tag);
+          if (hitIdx !== -1) { lines.splice(hitIdx, 1); lines.push(tag); return 'H'; }
+          if (lines.length >= E) lines.shift();
+          lines.push(tag);
+          return 'M';
+        });
+        const n = seq.length, hitStr = outcomes.join(''), hits = outcomes.filter(x => x === 'H').length;
+        return {
+          moduleId: 'caching', format: 'fill-blank', tier, pts: 12, angleId: 'cache-live-trace',
+          source: 'Procedural · Cache Hit/Miss Trace',
+          stem: `An initially cold ${E === 1 ? 'direct-mapped' : '2-way set-associative (LRU)'} cache has <code>S = 4</code> sets and <code>K = 4 B</code> blocks (<code>b = 2, s = 2</code>). Trace these ${n} byte accesses in order: <code>${seq.map(a => hex(a, 2)).join(', ')}</code>.`,
+          hintLoc: 'TIO Extraction & LRU',
+          hintClue: 'Split each 8-bit address into [Tag: upper 4 bits | Set: bits 3..2 | Offset: bits 1..0].',
+          fields: [
+            { id: 'f1', label: `${n}-letter Hit/Miss sequence (e.g. ${'MH'.repeat(3).slice(0, n)})`, placeholder: `${n} letters (H/M)`, accepted: [hitStr, outcomes.join(' '), outcomes.join(',')] },
+            { id: 'f2', label: `Total Hits (0-${n})`, placeholder: 'integer', accepted: [String(hits)] }
+          ],
+          explain: `All ${n} addresses map to Set ${baseSet}: tags are [${seq.map(a => a >> 4).join(', ')}]. With E=${E}, outcomes = ${hitStr} (${hits} hits).`,
+          takeaway: 'Same tag + same set within a K-byte block gives a spatial hit; 2-way associativity eliminates 2-tag ping-pong conflict misses.'
+        };
+      }
+    },
+    'vm:vm-multilevel-pt': {
+      schema: '{"pBits": 10-16 (log2 page size), "vaBits": 32-57 (virtual address width), "levels": 1-5 (page-table levels)}',
+      gen: tier => tier === 1 ? { pBits: 12, vaBits: 32, levels: pick([1, 2]) }
+        : tier === 2 ? { pBits: pick([10, 12]), vaBits: pick([32, 36, 48]), levels: pick([2, 3, 4]) }
+        : { pBits: pick([13, 14, 16]), vaBits: pick([39, 48, 57]), levels: pick([3, 4, 5]) },
+      check: o => (o && isInt(o.pBits, 10, 16) && isInt(o.vaBits, 32, 57) && isInt(o.levels, 1, 5)) ? { pBits: o.pBits, vaBits: o.vaBits, levels: o.levels } : null,
+      build: (p, tier) => {
+        const { pBits, vaBits, levels } = p, pSize = 1 << pBits, vpnBits = vaBits - pBits, acc = levels + 1;
+        return {
+          moduleId: 'vm', format: 'fill-blank', tier, pts: 10, angleId: 'vm-multilevel-pt',
+          source: 'Procedural · Multi-Level Page Tables',
+          stem: `A system uses ${vaBits}-bit virtual addresses, <code>${pSize} B</code> pages, and a ${levels}-level page table. Compute the VPN width (bits), VPO width (bits), and total memory accesses required for a single <code>mov</code> load on a **TLB miss** (assuming page hit in RAM).`,
+          hintLoc: 'Page Geometry & Page Walk',
+          hintClue: 'VPO = log2(page size), VPN = VA bits - VPO. Each level of the page table costs 1 RAM access, plus 1 for the actual data.',
+          fields: [
+            { id: 'f1', label: 'VPO width (bits)', placeholder: 'bits', accepted: [String(pBits)] },
+            { id: 'f2', label: 'VPN width (bits)', placeholder: 'bits', accepted: [String(vpnBits)] },
+            { id: 'f3', label: 'Memory accesses on TLB miss', placeholder: 'integer', accepted: [String(acc)] }
+          ],
+          explain: `VPO = log2(${pSize}) = ${pBits} bits; VPN = ${vaBits} - ${pBits} = ${vpnBits} bits. Walking ${levels} page-table level${levels > 1 ? 's' : ''} takes ${levels} RAM read${levels > 1 ? 's' : ''} + 1 read for the data = ${acc}.`,
+          takeaway: 'Multi-level page tables save RAM by leaving unmapped subtrees unallocated, at the cost of L+1 memory accesses on a TLB miss.'
+        };
+      }
+    },
+    'heap:heap-align-frag': {
+      schema: '{"req": 1-200 (malloc request in bytes), "hasFooter": true/false (allocated blocks keep a footer)}',
+      gen: tier => tier === 1 ? { req: pick([1, 9, 17, 25, 33]), hasFooter: false }
+        : tier === 2 ? { req: pick([1, 9, 17, 24, 25, 33, 40, 49, 57]), hasFooter: pick([true, false]) }
+        : { req: pick([8, 24, 40, 48, 56, 72, 100, 120]), hasFooter: pick([true, false]) },
+      check: o => (o && isInt(o.req, 1, 200) && typeof o.hasFooter === 'boolean') ? { req: o.req, hasFooter: o.hasFooter } : null,
+      build: (p, tier) => {
+        const { req, hasFooter } = p, ovh = hasFooter ? 16 : 8, raw = req + ovh;
+        const blk = Math.max(32, Math.ceil(raw / 16) * 16), pad = blk - raw, hdrHex = hex(blk | 1);
+        return {
+          moduleId: 'heap', format: 'fill-blank', tier, pts: 10, angleId: 'heap-align-frag',
+          source: 'Procedural · Allocator Alignment & Headers',
+          stem: `A 64-bit explicit-free-list allocator enforces **16-byte alignment**, a **32-byte minimum block size**, an 8-byte header, and ${hasFooter ? 'an 8-byte footer' : 'no footer on allocated blocks'}. A user calls <code>malloc(${req})</code>.`,
+          hintLoc: 'Block Sizing & Header Encoding',
+          hintClue: 'Total block size = max(minBlock, ceil((payload + overhead)/16) * 16). Allocated header sets LSB = 1.',
+          fields: [
+            { id: 'f1', label: 'Allocated block size (bytes)', placeholder: 'bytes', accepted: [String(blk)] },
+            { id: 'f2', label: 'Header value (hex, allocated)', placeholder: '0x...', accepted: [hdrHex] },
+            { id: 'f3', label: 'Alignment padding waste (bytes)', placeholder: 'bytes', accepted: [String(pad)] }
+          ],
+          explain: `Payload ${req}B + overhead ${ovh}B = ${raw}B → rounded up to 16B multiple (min 32B) = ${blk}B. Header = ${blk} | 1 = ${hdrHex}. Alignment padding = ${blk} - ${raw} = ${pad}B.`,
+          takeaway: 'Explicit free lists need a 32-byte minimum block on 64-bit x86-64 (8B header + 8B next + 8B prev + 8B footer).'
+        };
+      }
+    },
+    'pointers:ptr-2d-arr': {
+      schema: '{"rows": 2-12, "cols": 2-12, "elemSz": 1, 2, 4 or 8, "base": start address as an integer (multiple of elemSz, below 16777216), "r": row, "c": col, "r2": row, "c2": col (indices inside the array)}',
+      gen: tier => {
+        const rows = tier === 1 ? pick([3, 4]) : tier === 2 ? pick([3, 4, 5]) : pick([4, 5, 6]);
+        const cols = tier === 1 ? pick([4, 5]) : tier === 2 ? pick([4, 5, 6, 8]) : pick([5, 6, 7, 12]);
+        const elemSz = tier === 1 ? 4 : tier === 2 ? pick([4, 8]) : pick([2, 8]);
+        const base = tier === 3 ? pick([0x601040, 0x7FF0, 0x4008]) : pick([0x1000, 0x2000, 0x4000, 0x6000]);
+        const r = randInt(1, rows - 1), c = randInt(1, cols - 1);
+        let r2, c2;
+        if (tier === 1) { r2 = randInt(0, r); c2 = r2 === r ? randInt(0, c - 1) : randInt(0, cols - 1); } // positive difference
+        else { r2 = randInt(0, rows - 1); c2 = randInt(0, cols - 1); }
+        return { rows, cols, elemSz, base, r, c, r2, c2 };
+      },
+      check: o => {
+        if (!o || !isInt(o.rows, 2, 12) || !isInt(o.cols, 2, 12) || ![1, 2, 4, 8].includes(o.elemSz) || !isInt(o.base, 0, 0xFFFFFF) || o.base % o.elemSz) return null;
+        if (!isInt(o.r, 0, o.rows - 1) || !isInt(o.c, 0, o.cols - 1) || !isInt(o.r2, 0, o.rows - 1) || !isInt(o.c2, 0, o.cols - 1)) return null;
+        return { rows: o.rows, cols: o.cols, elemSz: o.elemSz, base: o.base, r: o.r, c: o.c, r2: o.r2, c2: o.c2 };
+      },
+      build: (p, tier) => {
+        const { rows, cols, elemSz, base, r, c, r2, c2 } = p, tName = T_NAME[elemSz];
+        const idx = r * cols + c, idx2 = r2 * cols + c2, addr = base + idx * elemSz, diffEl = idx - idx2;
+        return {
+          moduleId: 'pointers', format: 'fill-blank', tier, pts: 10, angleId: 'ptr-2d-arr',
+          source: 'Procedural · 2D Array & Pointer Diff',
+          stem: `On 64-bit x86-64, <code>${tName} A[${rows}][${cols}]</code> starts at <code>${hex(base)}</code>. Compute the address of <code>&amp;A[${r}][${c}]</code> and the pointer difference <code>(&amp;A[${r}][${c}] - &amp;A[${r2}][${c2}])</code>.`,
+          hintLoc: 'Row-Major Order & Pointer Subtraction',
+          hintClue: `&A[r][c] = base + (r * COLS + c) * sizeof(T). Pointer subtraction returns element count, not bytes.`,
+          fields: [
+            { id: 'f1', label: `&A[${r}][${c}] (hex)`, placeholder: '0x...', accepted: [hex(addr)] },
+            { id: 'f2', label: `&A[${r}][${c}] - &A[${r2}][${c2}] (decimal)`, placeholder: 'integer', accepted: [String(diffEl)] }
+          ],
+          explain: `sizeof(${tName}) = ${elemSz}. Index = ${r}×${cols} + ${c} = ${idx}. Byte offset = ${idx * elemSz} (${hex(idx * elemSz)}), so address = ${hex(addr)}. Element difference = (${idx}) - (${idx2}) = ${diffEl}.`,
+          takeaway: 'C stores 2D arrays in row-major order; subtracting two T* pointers divides the byte difference by sizeof(T).'
+        };
+      }
+    },
+    'numrep:num-twos-wrap': {
+      schema: '{"u": 128-255 (byte value with the top bit set), "add": 1-200 (amount added with 8-bit wraparound)}',
+      gen: tier => tier === 1 ? { u: randInt(130, 200), add: randInt(5, 30) }
+        : tier === 2 ? { u: randInt(130, 250), add: randInt(10, 40) }
+        : { u: randInt(200, 255), add: randInt(60, 180) },
+      check: o => (o && isInt(o.u, 128, 255) && isInt(o.add, 1, 200)) ? { u: o.u, add: o.add } : null,
+      build: (p, tier) => {
+        const { u, add } = p, s = u - 256, wrapU = (u + add) & 0xFF, wrapS = wrapU >= 128 ? wrapU - 256 : wrapU;
+        return {
+          moduleId: 'numrep', format: 'fill-blank', tier, pts: 10, angleId: 'num-twos-wrap',
+          source: 'Procedural · Two\'s Complement & Wrap',
+          stem: `An 8-bit byte holds <code>${hex(u, 2)}</code>. Give its signed <code>int8_t</code> value, its unsigned <code>uint8_t</code> value, and the signed <code>int8_t</code> result of adding <code>${add}</code> (with 8-bit wraparound).`,
+          hintLoc: 'Two\'s Complement Formula',
+          hintClue: 'For an 8-bit value with MSB=1, signed = unsigned - 256. Addition wraps modulo 256.',
+          fields: [
+            { id: 'f1', label: 'Signed int8_t (decimal)', placeholder: 'integer', accepted: [String(s)] },
+            { id: 'f2', label: 'Unsigned uint8_t (decimal)', placeholder: 'integer', accepted: [String(u)] },
+            { id: 'f3', label: `Signed (${hex(u, 2)} + ${add}) mod 256`, placeholder: 'integer', accepted: [String(wrapS)] }
+          ],
+          explain: `${hex(u, 2)} = ${u} unsigned, ${u} - 256 = ${s} signed. (${u} + ${add}) mod 256 = ${wrapU} → signed ${wrapS}.`,
+          takeaway: 'Hardware addition is identical for signed and unsigned bits—only the interpretation of the MSB changes.'
+        };
+      }
+    }
+  };
+  const paramBuild = (key, tier) => PARAM_SPECS[key].build(PARAM_SPECS[key].gen(tier), tier);
+
   function genFillBlank(modId, tier) {
     if (modId === 'caching') {
       if (tier === 1) {
@@ -1219,28 +1379,7 @@
     if (modId === 'pointers') {
       const pickA = randInt(0, 2);
       if (pickA === 0) {
-        // 2D row-major array & pointer subtraction
-        const rows = pick([3, 4, 5]), cols = pick([4, 5, 6, 8]);
-        const elemSz = pick([4, 8]);
-        const tName = elemSz === 4 ? 'int' : 'long';
-        const base = pick([0x1000, 0x2000, 0x4000, 0x6000]);
-        const r = randInt(1, rows - 1), c = randInt(1, cols - 1);
-        const addr = base + (r * cols + c) * elemSz;
-        const r2 = randInt(0, rows - 1), c2 = randInt(0, cols - 1);
-        const diffEl = (r * cols + c) - (r2 * cols + c2);
-        return {
-          moduleId: 'pointers', format: 'fill-blank', tier, pts: 10, angleId: 'ptr-2d-arr',
-          source: 'Procedural · 2D Array & Pointer Diff',
-          stem: `On 64-bit x86-64, <code>${tName} A[${rows}][${cols}]</code> starts at <code>${hex(base)}</code>. Compute the address of <code>&amp;A[${r}][${c}]</code> and the pointer difference <code>(&amp;A[${r}][${c}] - &amp;A[${r2}][${c2}])</code>.`,
-          hintLoc: 'Row-Major Order & Pointer Subtraction',
-          hintClue: `&A[r][c] = base + (r * COLS + c) * sizeof(T). Pointer subtraction returns element count, not bytes.`,
-          fields: [
-            { id: 'f1', label: `&A[${r}][${c}] (hex)`, placeholder: '0x...', accepted: [hex(addr)] },
-            { id: 'f2', label: `&A[${r}][${c}] - &A[${r2}][${c2}] (decimal)`, placeholder: 'integer', accepted: [String(diffEl)] }
-          ],
-          explain: `Index = ${r}×${cols} + ${c} = ${r * cols + c}. Byte offset = ${(r * cols + c) * elemSz} (${hex((r * cols + c) * elemSz)}), so address = ${hex(addr)}. Element difference = (${r * cols + c}) - (${r2 * cols + c2}) = ${diffEl}.`,
-          takeaway: 'C stores 2D arrays in row-major order; subtracting two T* pointers divides the byte difference by sizeof(T).'
-        };
+        return paramBuild('pointers:ptr-2d-arr', tier);
       } else if (pickA === 1) {
         // Big-Endian vs Little-Endian word read
         const b = [randInt(0x11, 0x7E), randInt(0x11, 0x7E), randInt(0x11, 0x7E), randInt(0x11, 0x7E)];
@@ -1397,73 +1536,11 @@
     }
 
     if (modId === 'caching') {
-      // 4-access live cache trace (DM or 2-way LRU)
-      const E = tier >= 3 ? 2 : 1;
-      const S = 4, K = 4; // 4-byte blocks, 4 sets -> b=2, s=2
-      const addrs = [];
-      const baseSet = randInt(0, 3);
-      const t1 = randInt(1, 3), t2 = t1 + 1;
-      // Build 4-access sequence exercising hit, conflict, or LRU
-      const seq = [
-        (t1 << 4) | (baseSet << 2) | 0,
-        (t1 << 4) | (baseSet << 2) | 2, // spatial hit!
-        (t2 << 4) | (baseSet << 2) | 0, // miss (evicts in DM, fills 2nd way in 2-way)
-        (t1 << 4) | (baseSet << 2) | 1  // conflict miss in DM, HIT in 2-way!
-      ];
-      // Simulate exact cache
-      const sets = Array.from({ length: S }, () => []);
-      const outcomes = seq.map(a => {
-        const setIdx = (a >> 2) & 3;
-        const tag = a >> 4;
-        const lines = sets[setIdx];
-        const hitIdx = lines.indexOf(tag);
-        if (hitIdx !== -1) {
-          lines.splice(hitIdx, 1); lines.push(tag); // MRU
-          return 'H';
-        }
-        if (lines.length >= E) lines.shift(); // evict LRU
-        lines.push(tag);
-        return 'M';
-      });
-      const hitStr = outcomes.join('');
-      const hits = outcomes.filter(x => x === 'H').length;
-      return {
-        moduleId: 'caching', format: 'fill-blank', tier, pts: 12, angleId: 'cache-live-trace',
-        source: 'Procedural · Cache Hit/Miss Trace',
-        stem: `An initially cold ${E === 1 ? 'direct-mapped' : '2-way set-associative (LRU)'} cache has <code>S = 4</code> sets and <code>K = 4 B</code> blocks (<code>b = 2, s = 2</code>). Trace these 4 byte accesses in order: <code>${seq.map(a => hex(a, 2)).join(', ')}</code>.`,
-        hintLoc: 'TIO Extraction & LRU',
-        hintClue: 'Split each 8-bit address into [Tag: upper 4 bits | Set: bits 3..2 | Offset: bits 1..0].',
-        fields: [
-          { id: 'f1', label: '4-letter Hit/Miss sequence (e.g. MHMM)', placeholder: '4 letters (H/M)', accepted: [hitStr, outcomes.join(' '), outcomes.join(',')] },
-          { id: 'f2', label: 'Total Hits (0-4)', placeholder: 'integer', accepted: [String(hits)] }
-        ],
-        explain: `All 4 addresses map to Set ${baseSet}: tags are [${seq.map(a => a >> 4).join(', ')}]. With E=${E}, outcomes = ${hitStr} (${hits} hits).`,
-        takeaway: 'Same tag + same set within a K-byte block gives a spatial hit; 2-way associativity eliminates 2-tag ping-pong conflict misses.'
-      };
+      return paramBuild('caching:cache-live-trace', tier);
     }
 
     if (modId === 'vm') {
-      // Multi-level page table + memory accesses
-      const pBits = pick([10, 12]);
-      const pSize = 1 << pBits;
-      const vaBits = pick([32, 36, 48]);
-      const levels = pick([2, 3, 4]);
-      const vpnBits = vaBits - pBits;
-      const memAccessOnTlbMiss = levels + 1;
-      return {
-        moduleId: 'vm', format: 'fill-blank', tier, pts: 10, angleId: 'vm-multilevel-pt',
-        source: 'Procedural · Multi-Level Page Tables',
-        stem: `A system uses ${vaBits}-bit virtual addresses, <code>${pSize} B</code> pages, and a ${levels}-level page table. Compute the VPN width (bits), VPO width (bits), and total memory accesses required for a single <code>mov</code> load on a **TLB miss** (assuming page hit in RAM).`,
-        hintLoc: 'Page Geometry & Page Walk',
-        hintClue: 'VPO = log2(page size), VPN = VA bits - VPO. Each level of the page table costs 1 RAM access, plus 1 for the actual data.',
-        fields: [
-          { id: 'f1', label: 'VPO width (bits)', placeholder: 'bits', accepted: [String(pBits)] },
-          { id: 'f2', label: 'VPN width (bits)', placeholder: 'bits', accepted: [String(vpnBits)] },
-          { id: 'f3', label: 'Memory accesses on TLB miss', placeholder: 'integer', accepted: [String(memAccessOnTlbMiss)] }
-        ],
-        explain: `VPO = log2(${pSize}) = ${pBits} bits; VPN = ${vaBits} - ${pBits} = ${vpnBits} bits. Walking ${levels} page-table levels takes ${levels} RAM reads + 1 read for the data = ${memAccessOnTlbMiss}.`,
-        takeaway: 'Multi-level page tables save RAM by leaving unmapped subtrees unallocated, at the cost of L+1 memory accesses on a TLB miss.'
-      };
+      return paramBuild('vm:vm-multilevel-pt', tier);
     }
 
     if (modId === 'heap') {
@@ -1487,29 +1564,7 @@
           takeaway: 'Never confuse ptr (Heap address stored inside local variable) with &ptr (Stack address of the local variable itself)!'
         };
       }
-      // 16-byte alignment, payload + header/footer -> total block size + internal fragmentation
-      const req = pick([1, 9, 17, 24, 25, 33, 40, 49, 57]);
-      const hasFooter = pick([true, false]);
-      const ovh = hasFooter ? 16 : 8;
-      const minBlk = 32;
-      const raw = req + ovh;
-      const blk = Math.max(minBlk, Math.ceil(raw / 16) * 16);
-      const pad = blk - raw;
-      const hdrHex = hex(blk | 1);
-      return {
-        moduleId: 'heap', format: 'fill-blank', tier, pts: 10, angleId: 'heap-align-frag',
-        source: 'Procedural · Allocator Alignment & Headers',
-        stem: `A 64-bit explicit-free-list allocator enforces **16-byte alignment**, a **32-byte minimum block size**, an 8-byte header, and ${hasFooter ? 'an 8-byte footer' : 'no footer on allocated blocks'}. A user calls <code>malloc(${req})</code>.`,
-        hintLoc: 'Block Sizing & Header Encoding',
-        hintClue: 'Total block size = max(minBlock, ceil((payload + overhead)/16) * 16). Allocated header sets LSB = 1.',
-        fields: [
-          { id: 'f1', label: 'Allocated block size (bytes)', placeholder: 'bytes', accepted: [String(blk)] },
-          { id: 'f2', label: 'Header value (hex, allocated)', placeholder: '0x...', accepted: [hdrHex] },
-          { id: 'f3', label: 'Alignment padding waste (bytes)', placeholder: 'bytes', accepted: [String(pad)] }
-        ],
-        explain: `Payload ${req}B + overhead ${ovh}B = ${raw}B → rounded up to 16B multiple (min 32B) = ${blk}B. Header = ${blk} | 1 = ${hdrHex}. Alignment padding = ${blk} - ${raw} = ${pad}B.`,
-        takeaway: 'Explicit free lists need a 32-byte minimum block on 64-bit x86-64 (8B header + 8B next + 8B prev + 8B footer).'
-      };
+      return paramBuild('heap:heap-align-frag', tier);
     }
 
     if (modId === 'processes') {
@@ -1684,26 +1739,7 @@
           takeaway: 'To extract bits [hi:lo] of an unsigned value, always use (x >> lo) & ((1 << (hi - lo + 1)) - 1).'
         };
       }
-      // 8-bit two's complement signed vs unsigned + overflow wraparound
-      const u = randInt(130, 250);
-      const s = u - 256;
-      const add = randInt(10, 40);
-      const wrapU = (u + add) & 0xFF;
-      const wrapS = wrapU >= 128 ? wrapU - 256 : wrapU;
-      return {
-        moduleId: 'numrep', format: 'fill-blank', tier, pts: 10, angleId: 'num-twos-wrap',
-        source: 'Procedural · Two\'s Complement & Wrap',
-        stem: `An 8-bit byte holds <code>${hex(u, 2)}</code>. Give its signed <code>int8_t</code> value, its unsigned <code>uint8_t</code> value, and the signed <code>int8_t</code> result of adding <code>${add}</code> (with 8-bit wraparound).`,
-        hintLoc: 'Two\'s Complement Formula',
-        hintClue: 'For an 8-bit value with MSB=1, signed = unsigned - 256. Addition wraps modulo 256.',
-        fields: [
-          { id: 'f1', label: 'Signed int8_t (decimal)', placeholder: 'integer', accepted: [String(s)] },
-          { id: 'f2', label: 'Unsigned uint8_t (decimal)', placeholder: 'integer', accepted: [String(u)] },
-          { id: 'f3', label: `Signed (${hex(u, 2)} + ${add}) mod 256`, placeholder: 'integer', accepted: [String(wrapS)] }
-        ],
-        explain: `${hex(u, 2)} = ${u} unsigned, ${u} - 256 = ${s} signed. (${u} + ${add}) mod 256 = ${wrapU} → signed ${wrapS}.`,
-        takeaway: 'Hardware addition is identical for signed and unsigned bits—only the interpretation of the MSB changes.'
-      };
+      return paramBuild('numrep:num-twos-wrap', tier);
     }
 
     if (modId === 'cjava') {
@@ -1760,58 +1796,76 @@
       { q: 'Follow-Up (26wi F7C): If loop stride equals 2× block size, a next-line prefetcher improves miss rate?', opts: ['Improves', 'No Change', 'Worsens'], ans: 'No Change', why: 'The prefetcher fetches block B+1, but the loop jumps directly to block B+2.' },
       { q: 'Follow-Up (25au): Doubling the block size (K) on a unit-stride sequential array scan causes miss rate to:', opts: ['Increase', 'No Change', 'Decrease'], ans: 'Decrease', why: 'Each compulsory miss pulls in twice as many contiguous elements (better spatial locality).' },
       { q: 'Follow-Up (26wi F7F): Replacing LRU with LFU on a single-pass sequential scan changes miss rate by:', opts: ['Increase', 'No Change', 'Decrease'], ans: 'No Change', why: 'Every block is touched once sequentially, so replacement policy does not matter.' },
-      { q: 'Follow-Up: A write-back cache sets a dirty bit so modified blocks are written to RAM only on:', opts: ['Every write', 'Eviction', 'Read miss'], ans: 'Eviction', why: 'Write-back defers RAM updates until a dirty cache line is evicted.' }
+      { q: 'Follow-Up: A write-back cache sets a dirty bit so modified blocks are written to RAM only on:', opts: ['Every write', 'Eviction', 'Read miss'], ans: 'Eviction', why: 'Write-back defers RAM updates until a dirty cache line is evicted.' },
+      { q: 'Follow-Up: In a direct-mapped cache with S sets and K-byte blocks, two addresses exactly S×K bytes apart map to the same set:', opts: ['Always', 'Sometimes', 'Never'], ans: 'Always', why: 'Adding S×K bytes adds exactly S to the block number, and set = block# mod S.' },
+      { q: 'Follow-Up: A per-line dirty bit is needed in a:', opts: ['Write-back cache', 'Write-through cache', 'Both'], ans: 'Write-back cache', why: 'Only write-back caches defer the RAM update, so they must remember which lines were modified.' }
     ],
     vm: [
       { q: 'Follow-Up (26wi F10A): In a single address translation, TLB hit → protection/segmentation fault occurs:', opts: ['Always', 'Sometimes', 'Never'], ans: 'Sometimes', why: 'A TLB hit can still fail permission bits (e.g. writing to a read-only page), though valid=1 means no missing-page fault.' },
       { q: 'Follow-Up (26wi F10A): In a single address translation, TLB miss → check page table occurs:', opts: ['Always', 'Sometimes', 'Never'], ans: 'Always', why: 'When the VPN is not in the TLB, hardware must walk the page table.' },
       { q: 'Follow-Up (26wi F10A): In a single address translation, TLB hit → L1 data cache hit occurs:', opts: ['Always', 'Sometimes', 'Never'], ans: 'Sometimes', why: 'TLB caches translations (VPN→PPN), independent of whether the data block is in L1 cache.' },
       { q: 'Follow-Up (26wi F10B): On a context switch between processes (without ASIDs), the OS must invalidate the TLB:', opts: ['True', 'False'], ans: 'True', why: 'Each process has its own virtual-to-physical mappings, so stale TLB entries would map to the wrong process.' },
-      { q: 'Follow-Up (26wi F10B): Virtual Page Offset (VPO) width equals Physical Page Offset (PPO) width:', opts: ['Always', 'Sometimes', 'Never'], ans: 'Always', why: 'Both equal log2(page size) because bytes within a page are untranslated.' }
+      { q: 'Follow-Up (26wi F10B): Virtual Page Offset (VPO) width equals Physical Page Offset (PPO) width:', opts: ['Always', 'Sometimes', 'Never'], ans: 'Always', why: 'Both equal log2(page size) because bytes within a page are untranslated.' },
+      { q: 'Follow-Up: A TLB miss means the page is not in physical memory:', opts: ['Always', 'Sometimes', 'Never'], ans: 'Sometimes', why: 'A TLB miss is often a page-table hit: the page is in RAM, its translation just was not cached.' },
+      { q: 'Follow-Up: The number of PTEs in a single-level page table is:', opts: ['2^(VPN bits)', '2^(VPO bits)', 'Number of physical pages'], ans: '2^(VPN bits)', why: 'There is one PTE per virtual page, and there are 2^VPN virtual pages.' }
     ],
     heap: [
       { q: 'Follow-Up (26wi F8B): The pointer returned by malloc(n) points to the start of the block\'s:', opts: ['Header', 'Payload', 'Footer'], ans: 'Payload', why: 'malloc() returns the byte immediately after the 8-byte header.' },
       { q: 'Follow-Up (26wi F8A): Which expression has the HIGHEST virtual address on 64-bit Linux?', opts: ['&local_var', 'malloc(64)', '&global_var'], ans: '&local_var', why: 'Stack addresses (~0x7fff...) sit above Heap, which sits above Static Data.' },
       { q: 'Follow-Up (26su Q2): Immediate coalescing with the previous block requires a boundary-tag footer on:', opts: ['Allocated blocks', 'Free blocks', 'Neither'], ans: 'Free blocks', why: 'You only need to read the previous block\'s size backward when the previous block is free.' },
       { q: 'Follow-Up: Rounding a 17-byte malloc() request up to a 32-byte block creates:', opts: ['Internal frag', 'External frag', 'Neither'], ans: 'Internal frag', why: 'Wasted alignment/overhead bytes inside an allocated block are internal fragmentation.' },
-      { q: 'Follow-Up (26wi F8A): Calling free(p + 1) after p = malloc(32) causes:', opts: ['Frees partial block', 'Memory leak only', 'Undefined / heap corruption'], ans: 'Undefined / heap corruption', why: 'free() expects the exact payload pointer returned by malloc() so it can read the header at p - 8.' }
+      { q: 'Follow-Up (26wi F8A): Calling free(p + 1) after p = malloc(32) causes:', opts: ['Frees partial block', 'Memory leak only', 'Undefined / heap corruption'], ans: 'Undefined / heap corruption', why: 'free() expects the exact payload pointer returned by malloc() so it can read the header at p - 8.' },
+      { q: 'Follow-Up: With a prev_alloc bit in every header, an ALLOCATED block needs a footer:', opts: ['Yes', 'No'], ans: 'No', why: 'Footers exist so the next block can find a FREE previous block; prev_alloc already tells it when the previous block is allocated.' },
+      { q: 'Follow-Up: Minimum block size for a 64-bit explicit free list (header, next, prev, footer):', opts: ['16 B', '24 B', '32 B'], ans: '32 B', why: '8 B header + 8 B next + 8 B prev + 8 B footer = 32 B.' }
     ],
     processes: [
       { q: 'Follow-Up (26wi F9E): If child P2 forks grandchild P3 and P2 exits without waiting, who reaps P3?', opts: ['init/systemd', 'Grandparent P1', 'Nobody'], ans: 'init/systemd', why: 'Orphaned processes are always adopted and reaped by init/systemd (PID 1), never their grandparent.' },
       { q: 'Follow-Up (26wi F9): Can a parent\'s wait(NULL) reap its grandchild?', opts: ['Yes', 'No'], ans: 'No', why: 'wait() only reaps direct children.' },
       { q: 'Follow-Up: When a parent has 2 running children and calls wait(NULL) once, it unblocks after:', opts: ['Any 1 child exits', 'Both children exit', 'Immediately'], ans: 'Any 1 child exits', why: 'A single wait(NULL) reaps whichever direct child terminates first.' },
       { q: 'Follow-Up: Calling execv() inside a child process changes that process\'s PID?', opts: ['Yes', 'No'], ans: 'No', why: 'execv() replaces the address space (code/stack/heap) in place while keeping the same PID.' },
-      { q: 'Follow-Up: Incrementing a local variable x++ in a child after fork() changes x in the parent:', opts: ['Always', 'Sometimes', 'Never'], ans: 'Never', why: 'fork() gives parent and child separate private address spaces (Copy-on-Write).' }
+      { q: 'Follow-Up: Incrementing a local variable x++ in a child after fork() changes x in the parent:', opts: ['Always', 'Sometimes', 'Never'], ans: 'Never', why: 'fork() gives parent and child separate private address spaces (Copy-on-Write).' },
+      { q: 'Follow-Up: execv() returns to its caller when it succeeds:', opts: ['Always', 'Sometimes', 'Never'], ans: 'Never', why: 'On success execv() replaces the process image; it only returns on error.' },
+      { q: 'Follow-Up: printf("x") with no newline, then fork(), then both processes exit normally. How many x can appear?', opts: ['1', '2', '0'], ans: '2', why: 'The unflushed stdout buffer is copied into the child, so both processes flush an x at exit.' }
     ],
     pointers: [
       { q: 'Follow-Up (26wi M2): Subtracting two int* pointers (p2 - p1) returns the distance in:', opts: ['Bytes', 'Elements (ints)', 'Bits'], ans: 'Elements (ints)', why: 'C pointer subtraction automatically divides the byte difference by sizeof(*p).' },
       { q: 'Follow-Up (26wi M2): On 64-bit x86-64, sizeof(char*) compared to sizeof(double*) is:', opts: ['Smaller', 'Equal (8 B)', 'Larger'], ans: 'Equal (8 B)', why: 'All pointers on a 64-bit machine are 8 bytes regardless of pointee type.' },
       { q: 'Follow-Up: On Little-Endian x86-64, the least-significant byte of an int is stored at the:', opts: ['Lowest address', 'Highest address', 'Middle address'], ans: 'Lowest address', why: 'Little-Endian = Least-Significant Byte at Lowest Address.' },
-      { q: 'Follow-Up (26wi M2): For char s[] = "hi";, strlen(s) vs sizeof(s) are:', opts: ['2 and 2', '2 and 3', '3 and 3'], ans: '2 and 3', why: 'strlen stops before null terminator (2), while sizeof includes the null terminator (3).' }
+      { q: 'Follow-Up (26wi M2): For char s[] = "hi";, strlen(s) vs sizeof(s) are:', opts: ['2 and 2', '2 and 3', '3 and 3'], ans: '2 and 3', why: 'strlen stops before null terminator (2), while sizeof includes the null terminator (3).' },
+      { q: 'Follow-Up: For int *p = (int *)0x1000, the address p + 2 is:', opts: ['0x1002', '0x1008', '0x1010'], ans: '0x1008', why: 'p + 2 advances 2 × sizeof(int) = 8 bytes.' },
+      { q: 'Follow-Up: For long *p1 = (long *)0x100 and long *p2 = (long *)0x120, p2 - p1 equals:', opts: ['4', '32', '0x20'], ans: '4', why: '0x20 = 32 bytes apart, divided by sizeof(long) = 8 gives 4 elements.' }
     ],
     assembly: [
       { q: 'Follow-Up (26wi M3C): Without changing other conventions, can %rax be made callee-saved?', opts: ['Yes', 'No'], ans: 'No', why: '%rax holds the return value, so the callee must overwrite it before returning.' },
       { q: 'Follow-Up (26wi M4): Does leaq 8(%rdi,%rsi,4), %rax read from RAM?', opts: ['Yes', 'No'], ans: 'No', why: 'leaq performs pure address arithmetic without dereferencing memory.' },
       { q: 'Follow-Up (26au Buffer Overflow): Which defense prevents executing injected shellcode on the stack?', opts: ['NX / Non-Executable Stack', 'Little-Endian', 'Callee-saved regs'], ans: 'NX / Non-Executable Stack', why: 'Marking stack pages non-executable (X=0) causes a fault if %rip jumps into stack data.' },
       { q: 'Follow-Up (26wi M3A): Why is allocating local frames on the Stack faster than the Heap?', opts: ['Just adjusts %rsp', 'Uses garbage collection', 'Cached in TLB only'], ans: 'Just adjusts %rsp', why: 'Stack allocation is a single subq/addq on %rsp (LIFO), avoiding free-list search.' },
-      { q: 'Follow-Up (26wi M4C): In AT&T syntax, cmpq %rsi, %rdi sets condition flags based on:', opts: ['%rsi - %rdi', '%rdi - %rsi', '%rdi + %rsi'], ans: '%rdi - %rsi', why: 'cmp src, dst always computes dst - src.' }
+      { q: 'Follow-Up (26wi M4C): In AT&T syntax, cmpq %rsi, %rdi sets condition flags based on:', opts: ['%rsi - %rdi', '%rdi - %rsi', '%rdi + %rsi'], ans: '%rdi - %rsi', why: 'cmp src, dst always computes dst - src.' },
+      { q: 'Follow-Up: After movl $-1, %eax the upper 32 bits of %rax are:', opts: ['All zeros', 'All ones', 'Unchanged'], ans: 'All zeros', why: 'Writing a 32-bit register (l suffix) zero-extends into the upper 32 bits.' },
+      { q: 'Follow-Up: Which register holds a function\'s 3rd integer argument?', opts: ['%rdx', '%rcx', '%r8'], ans: '%rdx', why: 'Argument order is %rdi, %rsi, %rdx, %rcx, %r8, %r9.' }
     ],
     numrep: [
       { q: 'Follow-Up (26wi M1A): As a 64-bit signed long, 0x00000000FF000000 is:', opts: ['Negative', 'Positive', 'Zero'], ans: 'Positive', why: 'Bit 63 (the sign bit of a 64-bit long) is 0, even though bit 31 is 1.' },
       { q: 'Follow-Up: Casting a signed int to unsigned int in C changes its underlying 32 bits?', opts: ['Yes', 'No'], ans: 'No', why: 'Same-width signed↔unsigned casts preserve the exact bit pattern and only change interpretation.' },
       { q: 'Follow-Up: In IEEE 754 single-precision float, exponent field E = 0 with M ≠ 0 represents:', opts: ['Zero', 'Denormalized', 'NaN / Inf'], ans: 'Denormalized', why: 'E=0, M≠0 are denormalized numbers (implicit leading 0., exponent 1−127 = −126).' },
-      { q: 'Follow-Up: In C on x86-64, right-shifting a negative signed int uses:', opts: ['Logical shift (0-fill)', 'Arithmetic shift (sign-fill)', 'Circular rotate'], ans: 'Arithmetic shift (sign-fill)', why: 'Signed right shift (sar) replicates the MSB sign bit.' }
+      { q: 'Follow-Up: In C on x86-64, right-shifting a negative signed int uses:', opts: ['Logical shift (0-fill)', 'Arithmetic shift (sign-fill)', 'Circular rotate'], ans: 'Arithmetic shift (sign-fill)', why: 'Signed right shift (sar) replicates the MSB sign bit.' },
+      { q: 'Follow-Up: TMin for an 8-bit two\'s complement integer is:', opts: ['-128', '-127', '-255'], ans: '-128', why: 'TMin = -2^(w-1) = -2^7 = -128.' },
+      { q: 'Follow-Up: In C, the expression -1 < 0U evaluates to:', opts: ['1 (true)', '0 (false)'], ans: '0 (false)', why: '-1 is converted to unsigned (4294967295), which is not less than 0.' }
     ],
     structs: [
       { q: 'Follow-Up (25au C): External (tail) padding at the end of a struct guarantees alignment when structs are stored in:', opts: ['An array', 'A register', 'A union'], ans: 'An array', why: 'Tail padding makes sizeof(struct S) a multiple of max alignment so every arr[i] starts aligned.' },
       { q: 'Follow-Up (26sp Q1): A nested struct inside an outer struct aligns to:', opts: ['Its own max member align', 'Its total sizeof', 'Always 8 bytes'], ans: 'Its own max member align', why: 'Nested structs align to the largest alignment of their primitive members, not their total byte size.' },
-      { q: 'Follow-Up (26sp Q2D): Sweeping one 4-byte field across 10,000 objects is more cache-efficient with:', opts: ['Struct of Arrays (SoA)', 'Array of Structs (AoS)', 'Identical'], ans: 'Struct of Arrays (SoA)', why: 'SoA packs all instances of that single field contiguously into cache lines.' }
+      { q: 'Follow-Up (26sp Q2D): Sweeping one 4-byte field across 10,000 objects is more cache-efficient with:', opts: ['Struct of Arrays (SoA)', 'Array of Structs (AoS)', 'Identical'], ans: 'Struct of Arrays (SoA)', why: 'SoA packs all instances of that single field contiguously into cache lines.' },
+      { q: 'Follow-Up: On x86-64, the alignment requirement of a char * field is:', opts: ['1 byte', '4 bytes', '8 bytes'], ans: '8 bytes', why: 'All pointers are 8 bytes with 8-byte alignment, whatever they point to.' },
+      { q: 'Follow-Up: Reordering fields largest-to-smallest alignment reduces sizeof:', opts: ['Always', 'Sometimes', 'Never'], ans: 'Sometimes', why: 'It never makes the struct bigger, but if there was no padding to remove the size stays the same.' }
     ],
     cjava: [
       { q: 'Follow-Up (26sp Q3): Which takes LESS memory per instance on a 64-bit machine?', opts: ['C struct', 'Java object', 'Always identical'], ans: 'C struct', why: 'Java objects add a runtime object header + vtable pointer that C structs omit.' },
       { q: 'Follow-Up: Reference-counting garbage collection fails to reclaim:', opts: ['Unreachable cycles', 'Stack primitives', 'Leaf objects'], ans: 'Unreachable cycles', why: 'Cyclic references keep reference counts >= 1 even when unreachable from roots.' },
       { q: 'Follow-Up: Where does a Java local primitive variable (int x = 5;) live?', opts: ['Stack frame', 'Heap object', 'Static data'], ans: 'Stack frame', why: 'Local primitives and object references live on the stack; object instances live on the heap.' },
-      { q: 'Follow-Up (26sp Q3): Java prevents out-of-bounds array overwrites via:', opts: ['Runtime bounds checks', 'Explicit free()', 'Pointer arithmetic'], ans: 'Runtime bounds checks', why: 'Java stores array length and checks indices at runtime, throwing ArrayIndexOutOfBoundsException.' }
+      { q: 'Follow-Up (26sp Q3): Java prevents out-of-bounds array overwrites via:', opts: ['Runtime bounds checks', 'Explicit free()', 'Pointer arithmetic'], ans: 'Runtime bounds checks', why: 'Java stores array length and checks indices at runtime, throwing ArrayIndexOutOfBoundsException.' },
+      { q: 'Follow-Up: Calling an overridden Java method picks the implementation by:', opts: ['Runtime object type (vtable)', 'Static variable type', 'Order of declaration'], ans: 'Runtime object type (vtable)', why: 'Dynamic dispatch follows the object\'s vtable pointer.' },
+      { q: 'Follow-Up: Java arrays store their length so that:', opts: ['Indices can be bounds-checked at runtime', 'The GC can find them', 'Methods can be overridden'], ans: 'Indices can be bounds-checked at runtime', why: 'Every a[i] is checked against the stored length.' }
     ]
   };
 
@@ -1820,15 +1874,21 @@
     const pool = EXAM_FOLLOWUPS[q.moduleId];
     if (!pool || !pool.length) return q;
     const item = pick(pool);
-    q.examFollowUp = item;
+    q.examFollowUp = Object.assign({}, item, { opts: shuffle(item.opts) });
     q.pts = (q.pts || 10) + 2;
     return attachExamFollowUp(q);
   }
 
+  // Some matrix generators name their answer columns "cols"; the renderer reads "choices".
+  function normalizeProblem(q) {
+    if (q && q.format === 'matrix' && !q.choices && Array.isArray(q.cols)) q.choices = q.cols;
+    return q;
+  }
+
   function buildProblem(modId, forcedFmt, tier) {
-    // 45% chance on auto format to invoke the expanded multi-angle procedural synthesizer
+    // 48% chance on auto format to invoke the expanded multi-angle procedural synthesizer
     if ((!forcedFmt || forcedFmt === 'all') && Math.random() < 0.48) {
-      const extra = genExtraAngle(modId, tier);
+      const extra = normalizeProblem(genExtraAngle(modId, tier));
       if (extra) return attachExamFollowUp(extra);
     }
     const fmtMap = {
@@ -1853,7 +1913,7 @@
     else if (fmt === 'short-answer') q = genShortAnswer(modId, tier);
     else q = genFillBlank(modId, tier);
     if (q && !q.angleId) q.angleId = q.moduleId + '-' + q.format + '-' + (q.source || '').slice(0, 18);
-    return attachExamFollowUp(q);
+    return attachExamFollowUp(normalizeProblem(q));
   }
 
   // =========================================================================
@@ -2269,6 +2329,17 @@ Return ONLY valid JSON matching this schema (no markdown fences):
 }`;
   }
 
+  // Prompt for the verified AI path: the model only chooses numbers inside the schema.
+  function buildParamPrompt(modId, angle, spec, tier) {
+    const m = MODULES.find(x => x.id === modId) || MODULES[0];
+    const example = spec.gen(tier);
+    return `You choose the numbers for one UW CSE 351 final-exam practice problem. The problem text and the answer key are generated by code from your numbers.
+Module: ${m.name}. Problem type: ${(ANGLE_INFO[angleKey(modId, angle)] || {}).label || angle}. Difficulty: tier ${tier} of 3 (3 = past-final traps).
+Recent weak spots: ${state.missedLog.slice(-4).join('; ') || 'none yet'}.
+Pick values that test a common misconception at this difficulty and differ from this example: ${JSON.stringify(example)}.
+Return ONLY JSON of this shape: ${spec.schema}`;
+  }
+
   // Foreground request (the user is waiting on it) and one background prefetch of the next question.
   let activeAiAbort = null;
   let activeLaunchSeq = 0;
@@ -2289,34 +2360,44 @@ Return ONLY valid JSON matching this schema (no markdown fences):
   }
 
   // Start generating the question for a module in the background, so Next doesn't wait on the model.
+  // The problem type the AI should fill in: the scheduler's pick if it has a parameter schema
+  // (verified key), otherwise null (the model writes the whole problem, unverified).
+  function aiAngleFor(modId) {
+    const a = chooseAngle(modId);
+    return PARAM_SPECS[angleKey(modId, a)] ? a : null;
+  }
+
   function startAiPrefetch(modId) {
     if (!aiIsOn() || state.mode !== 'study' || !modId) return;
-    const tier = selectTier(modId);
-    if (aiPrefetch && aiPrefetch.modId === modId && aiPrefetch.tier === tier) return;
+    if (aiPrefetch && aiPrefetch.modId === modId) return;
+    const pa = aiAngleFor(modId);
+    const tier = pa ? selectTier(modId, pa) : selectTier(modId);
     cancelAiPrefetch();
     const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
     const entry = { modId, tier, ctrl, done: false };
-    entry.promise = synthesizeWithLLM(modId, tier, state.ai, { ctrl, timeoutMs: 30000 })
+    entry.promise = synthesizeWithLLM(modId, tier, state.ai, { ctrl, timeoutMs: 30000, angle: pa })
       .then(r => { entry.done = true; return r; });
     aiPrefetch = entry;
   }
 
-  // Returns { q, err }. Never throws. The caller owns the AbortController.
-  async function synthesizeWithLLM(modId, tier, cfg, opts) {
+  // One request to the configured model. Returns { text, err }; never throws. The caller owns opts.ctrl.
+  // opts.json=false asks for plain text (used by "Explain my mistake").
+  async function callLLM(prompt, cfg, opts) {
     opts = opts || {};
-    if (!cfg || !cfg.enabled) return { q: null, err: 'AI off' };
+    if (!cfg || !cfg.enabled) return { text: '', err: 'AI off' };
     const ctrl = opts.ctrl || null;
+    const json = opts.json !== false;
     let timedOut = false;
     const timeoutMs = opts.timeoutMs || 15000;
     const timer = ctrl ? setTimeout(() => { timedOut = true; try { ctrl.abort(); } catch (e) {} }, timeoutMs) : null;
-    const prompt = buildAdaptivePrompt(modId, tier);
     try {
       let rawText = '';
       if (cfg.provider === 'gemini') {
         if (!cfg.key) throw new Error('Missing Gemini API key');
         const model = cfg.model || 'gemini-2.5-flash';
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-        const generationConfig = { responseMimeType: 'application/json', temperature: 0.7, maxOutputTokens: 4096 };
+        const generationConfig = { temperature: json ? 0.7 : 0.3, maxOutputTokens: 4096 };
+        if (json) generationConfig.responseMimeType = 'application/json';
         // 2.5 Flash thinks by default and thinking tokens count against maxOutputTokens; turn it off for speed.
         if (/gemini-2\.5-flash/i.test(model)) generationConfig.thinkingConfig = { thinkingBudget: 0 };
         const res = await fetch(url, {
@@ -2335,10 +2416,10 @@ Return ONLY valid JSON matching this schema (no markdown fences):
         if (cfg.key) headers['Authorization'] = 'Bearer ' + cfg.key;
         const body = {
           model: cfg.model || 'llama3.1',
-          temperature: 0.7,
-          max_tokens: 2048,
+          temperature: json ? 0.7 : 0.3,
+          max_tokens: opts.maxTokens || 2048,
           messages: [
-            { role: 'system', content: 'Return ONLY compact valid JSON matching the requested schema. No prose, no markdown fences.' },
+            { role: 'system', content: json ? 'Return ONLY compact valid JSON matching the requested schema. No prose, no markdown fences.' : 'You are a concise, accurate CSE 351 tutor. Plain text only.' },
             { role: 'user', content: prompt }
           ]
         };
@@ -2358,9 +2439,44 @@ Return ONLY valid JSON matching this schema (no markdown fences):
         rawText = data?.choices?.[0]?.message?.content || '';
       }
       if (timer) clearTimeout(timer);
-      const stripped = rawText.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/```json\s*/gi, '').replace(/```/g, '').trim();
-      const jsonMatch = stripped.match(/\{[\s\S]*\}/);
-      const obj = JSON.parse(jsonMatch ? jsonMatch[0] : stripped);
+      return { text: rawText.replace(/<think>[\s\S]*?<\/think>/gi, '').trim(), err: null };
+    } catch (err) {
+      if (timer) clearTimeout(timer);
+      const msg = err && err.name === 'AbortError'
+        ? (timedOut ? `Timed out (>${Math.round(timeoutMs / 1000)}s)` : 'Cancelled')
+        : ((err && err.message) || 'error');
+      return { text: '', err: msg };
+    }
+  }
+
+  function parseJsonReply(text) {
+    const stripped = String(text || '').replace(/```json\s*/gi, '').replace(/```/g, '').trim();
+    const m = stripped.match(/\{[\s\S]*\}/);
+    return JSON.parse(m ? m[0] : stripped);
+  }
+
+  // Returns { q, err }. Never throws. The caller owns the AbortController.
+  // If opts.angle names a problem type with a parameter schema, the model only picks the numbers and
+  // the built-in solver computes the answer key (verified). Otherwise the model writes the whole problem (unverified).
+  async function synthesizeWithLLM(modId, tier, cfg, opts) {
+    opts = opts || {};
+    const spec = opts.angle ? PARAM_SPECS[angleKey(modId, opts.angle)] : null;
+    if (spec) {
+      const r = await callLLM(buildParamPrompt(modId, opts.angle, spec, tier), cfg, Object.assign({}, opts, { maxTokens: 400 }));
+      if (r.err) return { q: null, err: r.err };
+      try {
+        const params = spec.check(parseJsonReply(r.text));
+        if (!params) throw new Error('Parameters out of range');
+        const q = attachExamFollowUp(spec.build(params, tier));
+        q.source = `AI-picked numbers · ${cfg.model || cfg.provider} · key computed by code`;
+        q.aiParams = true;
+        return { q, err: null };
+      } catch (e) { return { q: null, err: (e && e.message) || 'Bad parameters' }; }
+    }
+    const r = await callLLM(buildAdaptivePrompt(modId, tier), cfg, opts);
+    if (r.err) return { q: null, err: r.err };
+    try {
+      const obj = parseJsonReply(r.text);
       if (!obj || !obj.stem || !Array.isArray(obj.fields)) throw new Error('Invalid JSON schema');
       const fields = obj.fields.map((f, idx) => {
         const accepted = (Array.isArray(f.accepted) && f.accepted.length ? f.accepted : [f.answer])
@@ -2389,13 +2505,32 @@ Return ONLY valid JSON matching this schema (no markdown fences):
         explain: String(obj.explain || ''),
         takeaway: String(obj.takeaway || '')
       }), err: null };
-    } catch (err) {
-      if (timer) clearTimeout(timer);
-      const msg = err && err.name === 'AbortError'
-        ? (timedOut ? `Timed out (>${Math.round(timeoutMs / 1000)}s)` : 'Cancelled')
-        : ((err && err.message) || 'error');
-      return { q: null, err: msg };
-    }
+    } catch (e) { return { q: null, err: (e && e.message) || 'error' }; }
+  }
+
+  // ---------- "Explain my mistake": the model explains against the code-computed key; it never grades.
+  const plainText = s => String(s || '').replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>');
+  function describeAnswer(q, ans, fuAns) {
+    let out = '';
+    if (q.format === 'fill-blank' || q.format === 'code-fix' || q.format === 'heap-diagram') out = q.fields.map(f => `${plainText(f.label)} = ${(ans || {})[f.id] || '(blank)'}`).join('; ');
+    else if (q.format === 'multi-select') out = 'selected: ' + (q.options.filter(o => (ans || []).includes(o.id)).map(o => plainText(o.text)).join(' | ') || '(none)');
+    else if (q.format === 'matrix') out = q.rows.map((r, i) => `${plainText(r.text)} → ${(ans || {})[i] || '(blank)'}`).join('; ');
+    else if (q.format === 'short-answer') out = (ans && ans.text) || '(blank)';
+    else if (q.format === 'struct-grid') out = `internal=${ans.internal || '?'}, external=${ans.ext || '?'}, total=${ans.total || '?'}, reordered min=${ans.minTotal || '?'}, can shrink=${ans.canShrink || '?'}${q.followUp ? ', part C=' + (ans.followUp || '?') : ''}`;
+    else if (q.format === 'process-click') out = q.rows.map((r, i) => `row ${i + 1}: ${(ans[i] || {}).choice || '(blank)'}${(ans[i] || {}).tokenIdx >= 0 ? ' first invalid="' + r.tokens[ans[i].tokenIdx] + '"' : ''}`).join('; ');
+    if (q.examFollowUp) out += `; follow-up "${plainText(q.examFollowUp.q)}" = ${fuAns || '(blank)'}`;
+    return out;
+  }
+  function buildExplainPrompt(entry) {
+    const q = entry.q;
+    return `A UW CSE 351 student got this exam-style problem wrong. The answer key was computed by code and is correct; do not dispute it.
+
+Problem: ${plainText(q.stem)}
+${q.code ? 'Code:\n' + q.code + '\n' : ''}Correct answers: ${describeAnswer(q, correctAnswerFor(q), q.examFollowUp ? q.examFollowUp.ans : null)}
+Student's answers: ${describeAnswer(q, entry.answer, entry.fuAns)}
+Worked solution: ${plainText(q.explain)}
+
+In at most 6 short sentences of plain text (no markdown), name the specific mistake in the student's answers and show the one step that fixes it. If answers are blank, explain how to start.`;
   }
 
   function defaultAnswerFor(q) {
@@ -2942,6 +3077,10 @@ Return ONLY valid JSON matching this schema (no markdown fences):
       $('fb-takeaway').innerHTML = fmtInline(q.takeaway);
       $('btn-fb-teach').classList.toggle('hidden', full || !!entry.worked);
       $('btn-fb-void').classList.toggle('hidden', !q.isAi || !!entry.voided);
+      $('btn-fb-explain').classList.toggle('hidden', full || !!entry.worked || !!q.isAi || !aiIsOn());
+      const ex = $('fb-explain');
+      ex.classList.toggle('hidden', !entry.aiExplain);
+      ex.textContent = entry.aiExplain || '';
     } else {
       fb.classList.add('hidden');
     }
@@ -3005,7 +3144,8 @@ Return ONLY valid JSON matching this schema (no markdown fences):
     let q = null;
     // Live AI only for ordinary scheduled items; ramps and reviews need a specific problem type.
     if (aiIsOn() && !plan.kind && !plan.review) {
-      const tier = selectTier(mId);
+      const pa = aiAngleFor(mId);
+      const tier = pa ? selectTier(mId, pa) : selectTier(mId);
       let pending;
       if (aiPrefetch && aiPrefetch.modId === mId) {
         pending = aiPrefetch.promise;
@@ -3017,7 +3157,7 @@ Return ONLY valid JSON matching this schema (no markdown fences):
         const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
         activeAiAbort = ctrl;
         showToast('Synthesizing live AI problem…');
-        pending = synthesizeWithLLM(mId, tier, state.ai, { ctrl, timeoutMs: 15000 });
+        pending = synthesizeWithLLM(mId, tier, state.ai, { ctrl, timeoutMs: 15000, angle: pa });
       }
       const r = await pending;
       if (mySeq !== activeLaunchSeq) return;
@@ -3112,6 +3252,27 @@ Return ONLY valid JSON matching this schema (no markdown fences):
         <div class="w-full h-2 rounded-full bg-slate-800 overflow-hidden"><div class="h-full ${col}" style="width:${pct}%"></div></div>
       </div>`;
     }).join('');
+    // Rules from missed problems, grouped by where they go on the notes sheet.
+    const groups = {};
+    state.sheetGaps.forEach(g => { const k = g.loc || 'Other'; (groups[k] = groups[k] || []).push(g); });
+    const keys = Object.keys(groups).sort();
+    $('progress-body').insertAdjacentHTML('beforeend', `
+      <div class="mt-4 p-3 rounded-xl bg-amber-950/20 border border-amber-500/30">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-1">
+          <div class="text-xs font-extrabold uppercase text-amber-300">Add to my sheet (${state.sheetGaps.length})</div>
+          <div class="flex gap-2">
+            <button id="btn-copy-gaps" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-amber-500/20 text-amber-200 border border-amber-500/40 hover:bg-amber-500/30">Copy</button>
+            <button id="btn-clear-gaps" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-800 text-slate-300 hover:bg-slate-700">Clear</button>
+          </div>
+        </div>
+        <p class="text-[11px] text-slate-400 mb-2">Rules from problems you missed, grouped by where they belong on your notes sheet. Copy them onto the paper before the exam.</p>
+        ${keys.length ? keys.map(k => `<div class="mb-2"><div class="text-[11px] font-bold text-amber-200">${escHtml(k)}</div><ul class="list-disc pl-5 text-xs text-slate-200 space-y-0.5">${groups[k].map(g => `<li>${fmtInline(g.takeaway)}</li>`).join('')}</ul></div>`).join('') : '<div class="text-xs text-slate-500">Nothing yet. Missed problems add their rule here.</div>'}
+      </div>`);
+    $('btn-copy-gaps').addEventListener('click', () => {
+      const txt = keys.map(k => k + '\n' + groups[k].map(g => '- ' + plainText(g.takeaway).replace(/\*\*/g, '')).join('\n')).join('\n\n');
+      if (navigator.clipboard) navigator.clipboard.writeText(txt).then(() => showToast('Copied ' + state.sheetGaps.length + ' rules'), () => showToast('Copy failed'));
+    });
+    $('btn-clear-gaps').addEventListener('click', () => { state.sheetGaps = []; saveState(); renderProgress(); });
     document.querySelectorAll('.prog-focus').forEach(b => {
       b.addEventListener('click', () => {
         state.lockedMod = b.dataset.focus;
@@ -3174,6 +3335,21 @@ Return ONLY valid JSON matching this schema (no markdown fences):
       startAiPrefetch(state.plannedMod);
     }
     renderWorkspace();
+  });
+  let explainCtrl = null;
+  $('btn-fb-explain').addEventListener('click', async () => {
+    const e = state.items[state.cursor];
+    if (!e || !e.graded || e.worked || e.q.isAi || !aiIsOn()) return;
+    if (explainCtrl) { try { explainCtrl.abort(); } catch (x) {} }
+    const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    explainCtrl = ctrl;
+    e.aiExplain = 'Asking your model…';
+    renderWorkspace();
+    const r = await callLLM(buildExplainPrompt(e), state.ai, { ctrl, timeoutMs: 25000, json: false, maxTokens: 500 });
+    if (explainCtrl !== ctrl) return;
+    explainCtrl = null;
+    e.aiExplain = r.err ? 'Could not get an explanation (' + r.err + ').' : (r.text || '(empty reply)');
+    if (state.items[state.cursor] === e) renderWorkspace();
   });
   $('btn-fb-void').addEventListener('click', () => {
     const e = state.items[state.cursor];
@@ -3325,7 +3501,8 @@ Return ONLY valid JSON matching this schema (no markdown fences):
   // Test hook: only on ?debug URLs.
   if (/[?&]debug\b/.test(location.search)) {
     window.__studio = { state, MODULES, ANGLES, ANGLE_INFO, buildProblem, buildAngle, chooseNextModule, chooseAngle, selectTier, moduleP, getProjectedScore,
-      correctAnswerFor, scoreEntry, gradeEntry, learnFrom, launchNextStudyItem, startMode, submitMock, renderWorkspace, examTs, EXAM_FOLLOWUPS };
+      correctAnswerFor, scoreEntry, gradeEntry, learnFrom, launchNextStudyItem, startMode, submitMock, renderWorkspace, examTs, EXAM_FOLLOWUPS,
+      PARAM_SPECS, synthesizeWithLLM, callLLM, renderProgress, defaultAnswerFor, saveState };
   }
 
   loadState();

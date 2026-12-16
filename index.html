@@ -2029,9 +2029,20 @@ Return ONLY valid JSON matching this schema (no markdown fences):
 }`;
   }
 
-  async function synthesizeWithLLM(modId, tier) {
-    const cfg = state.ai;
+  let activeAiAbort = null;
+  let activeLaunchSeq = 0;
+
+  function abortPendingAi() {
+    if (activeAiAbort) { try { activeAiAbort.abort(); } catch (e) {} activeAiAbort = null; }
+  }
+
+  async function synthesizeWithLLM(modId, tier, overrideCfg) {
+    const cfg = overrideCfg || state.ai;
     if (!cfg || !cfg.enabled) return null;
+    abortPendingAi();
+    const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    activeAiAbort = ctrl;
+    const timer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, 12000) : null;
     const prompt = buildAdaptivePrompt(modId, tier);
     try {
       let rawText = '';
@@ -2041,10 +2052,11 @@ Return ONLY valid JSON matching this schema (no markdown fences):
         const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(cfg.key)}`;
         const res = await fetch(url, {
           method: 'POST',
+          signal: ctrl ? ctrl.signal : undefined,
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             contents: [{ parts: [{ text: prompt }] }],
-            generationConfig: { responseMimeType: 'application/json', temperature: 0.7 }
+            generationConfig: { responseMimeType: 'application/json', temperature: 0.7, maxOutputTokens: 700 }
           })
         });
         if (!res.ok) throw new Error('Gemini HTTP ' + res.status);
@@ -2054,31 +2066,37 @@ Return ONLY valid JSON matching this schema (no markdown fences):
         const ep = cfg.endpoint || 'http://localhost:11434/v1/chat/completions';
         const headers = { 'Content-Type': 'application/json' };
         if (cfg.key) headers['Authorization'] = 'Bearer ' + cfg.key;
+        const body = {
+          model: cfg.model || 'llama3.1',
+          temperature: 0.7,
+          max_tokens: 700,
+          messages: [
+            { role: 'system', content: 'Return ONLY compact valid JSON matching the requested schema. No prose, no markdown fences.' },
+            { role: 'user', content: prompt }
+          ]
+        };
         if (ep.includes('openrouter.ai')) {
-          headers['HTTP-Referer'] = (typeof location !== 'undefined' && location.origin && location.origin !== 'null') ? location.origin : 'https://cse351-studio.local';
+          headers['HTTP-Referer'] = (typeof location !== 'undefined' && location.origin && location.origin !== 'null') ? location.origin : 'https://khanhpham.dev';
           headers['X-Title'] = 'CSE 351 Final Exam Studio';
+          body.reasoning = { effort: 'none', exclude: true };
         }
         const res = await fetch(ep, {
           method: 'POST',
+          signal: ctrl ? ctrl.signal : undefined,
           headers,
-          body: JSON.stringify({
-            model: cfg.model || 'llama3.1',
-            temperature: 0.7,
-            messages: [
-              { role: 'system', content: 'Return strictly valid JSON matching the requested schema.' },
-              { role: 'user', content: prompt }
-            ]
-          })
+          body: JSON.stringify(body)
         });
         if (!res.ok) throw new Error('LLM HTTP ' + res.status);
         const data = await res.json();
         rawText = data?.choices?.[0]?.message?.content || '';
       }
+      if (timer) clearTimeout(timer);
+      if (activeAiAbort === ctrl) activeAiAbort = null;
       const stripped = rawText.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/```json\s*/gi, '').replace(/```/g, '').trim();
       const jsonMatch = stripped.match(/\{[\s\S]*\}/);
       const obj = JSON.parse(jsonMatch ? jsonMatch[0] : stripped);
       if (!obj || !obj.stem || !Array.isArray(obj.fields) || !obj.fields.length) throw new Error('Invalid JSON schema');
-      return {
+      return attachExamFollowUp({
         moduleId: modId,
         format: 'fill-blank',
         tier,
@@ -2097,9 +2115,12 @@ Return ONLY valid JSON matching this schema (no markdown fences):
         })),
         explain: obj.explain || '',
         takeaway: obj.takeaway || ''
-      };
+      });
     } catch (err) {
-      showToast('AI fallback → Procedural (' + err.message + ')');
+      if (timer) clearTimeout(timer);
+      if (activeAiAbort === ctrl) activeAiAbort = null;
+      const msg = err && err.name === 'AbortError' ? 'Timed out (>12s) or cancelled' : (err.message || 'error');
+      if (cfg.enabled) showToast('AI fallback → Procedural (' + msg + ')');
       return null;
     }
   }
@@ -2648,6 +2669,8 @@ Return ONLY valid JSON matching this schema (no markdown fences):
   }
 
   async function launchNextStudyItem(forceMod) {
+    const mySeq = ++activeLaunchSeq;
+    abortPendingAi();
     const mId = forceMod || chooseNextModule();
     const sk = state.skills[mId];
     if (!sk.seenLesson) { showLesson(mId); return; }
@@ -2656,6 +2679,8 @@ Return ONLY valid JSON matching this schema (no markdown fences):
     if (state.ai && state.ai.enabled) {
       showToast('Synthesizing live AI problem…');
       q = await synthesizeWithLLM(mId, tier);
+      if (mySeq !== activeLaunchSeq) return;
+      if (!state.ai.enabled) q = null;
     }
     if (!q) q = synthesizeUnique(mId, 'all', tier);
     state.items.push({ q, answer: defaultAnswerFor(q), graded: false, score: 0, maxPts: q.pts, feedbackHtml: '', startedAt: Date.now() });
@@ -2838,21 +2863,29 @@ Return ONLY valid JSON matching this schema (no markdown fences):
       endpoint: $('ai-endpoint').value.trim() || 'http://localhost:11434/v1/chat/completions',
       key: $('ai-key').value.trim()
     };
+    if (!state.ai.enabled) abortPendingAi();
     saveState(); syncAiModalUI(); $('ai-modal').classList.add('hidden');
     showToast(state.ai.enabled ? 'Live AI Synthesis ON' : 'Procedural Synthesizer active');
+  });
+  $('ai-enabled').addEventListener('change', e => {
+    state.ai.enabled = !!e.target.checked;
+    if (!state.ai.enabled) abortPendingAi();
+    saveState();
+    syncAiModalUI();
+    showToast(state.ai.enabled ? 'Live AI Synthesis ON' : 'Live AI OFF — Procedural Engine active');
   });
   $('btn-test-ai').addEventListener('click', async () => {
     const st = $('ai-test-status');
     st.className = 'p-2.5 rounded-lg text-xs font-semibold border bg-slate-950 border-slate-700 text-slate-300';
     st.textContent = 'Testing live connection…';
-    state.ai = {
+    const testCfg = {
       enabled: true,
       provider: $('ai-provider').value,
       model: $('ai-model').value.trim() || 'gemini-2.5-flash',
       endpoint: $('ai-endpoint').value.trim() || 'https://openrouter.ai/api/v1/chat/completions',
       key: $('ai-key').value.trim()
     };
-    const q = await synthesizeWithLLM('pointers', 2);
+    const q = await synthesizeWithLLM('pointers', 2, testCfg);
     if (q) {
       st.className = 'p-2.5 rounded-lg text-xs font-semibold border bg-emerald-950/50 border-emerald-500/50 text-emerald-300';
       st.textContent = '✓ Connected! Synthesized live problem via ' + q.source;

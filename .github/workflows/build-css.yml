@@ -1,0 +1,43 @@
+name: Build CSS
+
+# index.html is styled by a prebuilt Tailwind file (css/app.css). Whenever index.html changes
+# (including uploads through the GitHub web UI), rebuild that file so new classes get styles.
+on:
+  push:
+    branches: [main]
+    paths: ['index.html', 'tailwind.config.js', 'css/tailwind.src.css']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+
+concurrency:
+  group: build-css
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Build css/app.css
+        run: npx --yes tailwindcss@3.4.17 -c tailwind.config.js -i css/tailwind.src.css -o css/app.css --minify
+      - name: Commit and redeploy if changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if git diff --quiet -- css/app.css; then
+            echo "css/app.css is up to date"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add css/app.css
+          git commit -m "Rebuild css/app.css"
+          git push
+          # Pushes made with the workflow token may not start a Pages build on their own.
+          gh api -X POST "repos/${{ github.repository }}/pages/builds" || echo "Could not request a Pages build; it will deploy on the next push."

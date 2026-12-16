@@ -40,6 +40,10 @@ Click **AI Layer** in the top bar to enable real-time AI question synthesis targ
 
 If an API call fails or is offline, the Studio automatically falls back to the 57-angle procedural engine.
 
+* **AI answer keys are not verified.** AI questions are labelled `unverified`. If a key is wrong, click **AI key wrong? Don't count this** in the feedback to undo that grade's effect on your mastery.
+* While you read feedback, the next AI question is generated in the background, so **Next** usually doesn't wait on the model.
+* Ticking or unticking **Enable** applies immediately (and saves whatever is typed in the form). **Test Connection** never turns the layer on.
+
 ## Run Locally
 
 ```
@@ -47,4 +51,12 @@ python3 -m http.server 8000
 
 ```
 
-Then open [http://localhost:8000](https://www.google.com/search?q=http%3A%2F%2Flocalhost%3A8000).
+Then open <http://localhost:8000>.
+
+## Styles
+
+Tailwind is prebuilt into `css/app.css` instead of loading the Tailwind CDN script. The **Build CSS** GitHub Action rebuilds it on every push to `main` that changes `index.html`, so uploading a new `index.html` through GitHub is enough. To rebuild by hand:
+
+```
+npx tailwindcss@3.4.17 -c tailwind.config.js -i css/tailwind.src.css -o css/app.css --minify
+```

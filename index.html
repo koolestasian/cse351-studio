@@ -4,19 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>UW CSE 351 (26au) — Zero-to-100 Final Studio</title>
-<script src="https://cdn.tailwindcss.com/3.4.17"></script>
-<script>
-  tailwind.config = {
-    darkMode: 'class',
-    theme: {
-      extend: {
-        colors: {
-          husky: { 50:'#f5f3ff', 100:'#ede9fe', 500:'#6d28d9', 600:'#5b21b6', 700:'#4b2e83', 800:'#3b2269', 900:'#261547' }
-        }
-      }
-    }
-  };
-</script>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%234b2e83'/%3E%3Ctext x='16' y='21' font-family='Arial,sans-serif' font-size='12' font-weight='700' text-anchor='middle' fill='%23ede9fe'%3E351%3C/text%3E%3C/svg%3E">
+<!-- Tailwind is prebuilt into css/app.css (see tailwind.config.js). A GitHub Action rebuilds it on every push to main. -->
+<link rel="stylesheet" href="css/app.css">
 <style>
   body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
   code, pre, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
@@ -43,7 +33,7 @@
       <button id="btn-mode-mock" class="nav-btn px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-800 text-slate-300 hover:bg-slate-700">Mock Exam</button>
       <button id="btn-cs-drawer" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30 hover:bg-amber-500/25">Cheat Sheet (C)</button>
       <button id="btn-ref-drawer" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-sky-500/15 text-sky-300 border border-sky-500/30 hover:bg-sky-500/25">Ref Sheet</button>
-      <button id="btn-ai-layer" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25">AI Layer</button>
+      <button id="btn-ai-layer" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700">AI Layer</button>
       <button id="btn-progress" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-800 text-slate-200 hover:bg-slate-700">Progress</button>
       <button id="btn-theme" class="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-slate-800 text-slate-300 hover:bg-slate-700">Light</button>
     </div>
@@ -124,7 +114,10 @@
       <div id="fb-body" class="text-xs sm:text-sm leading-relaxed space-y-1.5"></div>
       <div class="mt-3 pt-2.5 border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs">
         <span id="fb-takeaway" class="text-purple-200 font-medium"></span>
-        <button id="btn-fb-teach" class="hidden shrink-0 px-3 py-1 rounded-lg font-extrabold bg-indigo-600 text-white hover:bg-indigo-500">Review Concept &amp; Retry &rarr;</button>
+        <div class="flex flex-wrap items-center gap-2">
+          <button id="btn-fb-void" class="hidden shrink-0 px-3 py-1 rounded-lg font-bold bg-slate-800 text-slate-200 border border-slate-600 hover:bg-slate-700" title="Undo this grade's effect on your mastery">AI key wrong? Don't count this</button>
+          <button id="btn-fb-teach" class="hidden shrink-0 px-3 py-1 rounded-lg font-extrabold bg-indigo-600 text-white hover:bg-indigo-500">Review Concept &amp; Retry &rarr;</button>
+        </div>
       </div>
     </div>
 
@@ -300,14 +293,14 @@
     <div class="flex items-center justify-between mb-3">
       <div>
         <h3 class="text-base font-extrabold text-white">Live LLM Synthesizer Layer</h3>
-        <p class="text-xs text-slate-400">Optional real-time AI generation on top of the 38-angle procedural engine.</p>
+        <p class="text-xs text-slate-400">Optional real-time AI generation on top of the built-in procedural engine. AI answer keys are not verified.</p>
       </div>
       <button id="btn-close-ai" class="px-2.5 py-1 rounded-lg text-xs font-bold bg-slate-800 text-slate-300 hover:bg-slate-700">Close</button>
     </div>
     <div class="space-y-3 text-xs">
       <label class="flex items-center justify-between p-3 rounded-xl bg-slate-950 border border-slate-800 cursor-pointer">
         <span class="font-bold text-slate-200">Enable Live AI Question Synthesis</span>
-        <input id="ai-enabled" type="checkbox" class="w-4 h-4 accent-emerald-500">
+        <input id="ai-enabled" type="checkbox" class="w-5 h-5 accent-emerald-500">
       </label>
       <div class="grid grid-cols-2 gap-2">
         <div>
@@ -2029,39 +2022,66 @@ Return ONLY valid JSON matching this schema (no markdown fences):
 }`;
   }
 
+  // Foreground request (the user is waiting on it) and one background prefetch of the next question.
   let activeAiAbort = null;
   let activeLaunchSeq = 0;
+  let aiPrefetch = null; // { modId, tier, ctrl, promise, done }
 
-  function abortPendingAi() {
+  function abortForegroundAi() {
     if (activeAiAbort) { try { activeAiAbort.abort(); } catch (e) {} activeAiAbort = null; }
   }
+  function cancelAiPrefetch() {
+    if (aiPrefetch) { try { aiPrefetch.ctrl && aiPrefetch.ctrl.abort(); } catch (e) {} aiPrefetch = null; }
+  }
+  function abortPendingAi() {
+    abortForegroundAi();
+    cancelAiPrefetch();
+  }
+  function aiIsOn() {
+    return !!(state.ai && state.ai.enabled);
+  }
 
-  async function synthesizeWithLLM(modId, tier, overrideCfg) {
-    const cfg = overrideCfg || state.ai;
-    if (!cfg || !cfg.enabled) return null;
-    abortPendingAi();
+  // Start generating the question for a module in the background, so Next doesn't wait on the model.
+  function startAiPrefetch(modId) {
+    if (!aiIsOn() || state.mode !== 'study' || !modId) return;
+    const tier = selectTier(state.skills[modId].elo);
+    if (aiPrefetch && aiPrefetch.modId === modId && aiPrefetch.tier === tier) return;
+    cancelAiPrefetch();
     const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-    activeAiAbort = ctrl;
-    const timer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (e) {} }, 12000) : null;
+    const entry = { modId, tier, ctrl, done: false };
+    entry.promise = synthesizeWithLLM(modId, tier, state.ai, { ctrl, timeoutMs: 30000 })
+      .then(r => { entry.done = true; return r; });
+    aiPrefetch = entry;
+  }
+
+  // Returns { q, err }. Never throws. The caller owns the AbortController.
+  async function synthesizeWithLLM(modId, tier, cfg, opts) {
+    opts = opts || {};
+    if (!cfg || !cfg.enabled) return { q: null, err: 'AI off' };
+    const ctrl = opts.ctrl || null;
+    let timedOut = false;
+    const timeoutMs = opts.timeoutMs || 15000;
+    const timer = ctrl ? setTimeout(() => { timedOut = true; try { ctrl.abort(); } catch (e) {} }, timeoutMs) : null;
     const prompt = buildAdaptivePrompt(modId, tier);
     try {
       let rawText = '';
       if (cfg.provider === 'gemini') {
         if (!cfg.key) throw new Error('Missing Gemini API key');
         const model = cfg.model || 'gemini-2.5-flash';
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(cfg.key)}`;
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+        const generationConfig = { responseMimeType: 'application/json', temperature: 0.7, maxOutputTokens: 4096 };
+        // 2.5 Flash thinks by default and thinking tokens count against maxOutputTokens; turn it off for speed.
+        if (/gemini-2\.5-flash/i.test(model)) generationConfig.thinkingConfig = { thinkingBudget: 0 };
         const res = await fetch(url, {
           method: 'POST',
           signal: ctrl ? ctrl.signal : undefined,
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: prompt }] }],
-            generationConfig: { responseMimeType: 'application/json', temperature: 0.7, maxOutputTokens: 700 }
-          })
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': cfg.key },
+          body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig })
         });
         if (!res.ok) throw new Error('Gemini HTTP ' + res.status);
         const data = await res.json();
-        rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+        rawText = (data?.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('');
+        if (!rawText && data?.candidates?.[0]?.finishReason) throw new Error('Gemini ' + data.candidates[0].finishReason);
       } else {
         const ep = cfg.endpoint || 'http://localhost:11434/v1/chat/completions';
         const headers = { 'Content-Type': 'application/json' };
@@ -2069,7 +2089,7 @@ Return ONLY valid JSON matching this schema (no markdown fences):
         const body = {
           model: cfg.model || 'llama3.1',
           temperature: 0.7,
-          max_tokens: 700,
+          max_tokens: 2048,
           messages: [
             { role: 'system', content: 'Return ONLY compact valid JSON matching the requested schema. No prose, no markdown fences.' },
             { role: 'user', content: prompt }
@@ -2091,37 +2111,43 @@ Return ONLY valid JSON matching this schema (no markdown fences):
         rawText = data?.choices?.[0]?.message?.content || '';
       }
       if (timer) clearTimeout(timer);
-      if (activeAiAbort === ctrl) activeAiAbort = null;
       const stripped = rawText.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/```json\s*/gi, '').replace(/```/g, '').trim();
       const jsonMatch = stripped.match(/\{[\s\S]*\}/);
       const obj = JSON.parse(jsonMatch ? jsonMatch[0] : stripped);
-      if (!obj || !obj.stem || !Array.isArray(obj.fields) || !obj.fields.length) throw new Error('Invalid JSON schema');
-      return attachExamFollowUp({
+      if (!obj || !obj.stem || !Array.isArray(obj.fields)) throw new Error('Invalid JSON schema');
+      const fields = obj.fields.map((f, idx) => {
+        const accepted = (Array.isArray(f.accepted) && f.accepted.length ? f.accepted : [f.answer])
+          .filter(a => a !== undefined && a !== null && String(a).trim() !== '').map(a => String(a).trim());
+        return {
+          id: String(f.id || ('f' + (idx + 1))),
+          label: String(f.label || ('Part ' + (idx + 1))),
+          placeholder: String(f.placeholder || 'answer'),
+          accepted
+        };
+      }).filter(f => f.accepted.length);
+      if (!fields.length) throw new Error('No answer key in reply');
+      return { q: attachExamFollowUp({
         moduleId: modId,
         format: 'fill-blank',
         tier,
         pts: Number(obj.pts) || 10,
         angleId: 'live-ai-' + Date.now(),
-        source: `Live AI · ${cfg.model || cfg.provider}`,
-        stem: obj.stem,
-        code: obj.code || '',
-        hintLoc: obj.hintLoc || 'AI Hint',
-        hintClue: obj.hintClue || 'Break the problem down step by step.',
-        fields: obj.fields.map((f, idx) => ({
-          id: f.id || ('f' + (idx + 1)),
-          label: f.label || ('Part ' + (idx + 1)),
-          placeholder: f.placeholder || 'answer',
-          accepted: Array.isArray(f.accepted) && f.accepted.length ? f.accepted.map(String) : [String(f.answer || '')]
-        })),
-        explain: obj.explain || '',
-        takeaway: obj.takeaway || ''
-      });
+        isAi: true,
+        source: `Live AI · ${cfg.model || cfg.provider} · unverified`,
+        stem: String(obj.stem),
+        code: obj.code ? String(obj.code) : '',
+        hintLoc: String(obj.hintLoc || 'AI Hint'),
+        hintClue: String(obj.hintClue || 'Break the problem down step by step.'),
+        fields,
+        explain: String(obj.explain || ''),
+        takeaway: String(obj.takeaway || '')
+      }), err: null };
     } catch (err) {
       if (timer) clearTimeout(timer);
-      if (activeAiAbort === ctrl) activeAiAbort = null;
-      const msg = err && err.name === 'AbortError' ? 'Timed out (>12s) or cancelled' : (err.message || 'error');
-      if (cfg.enabled) showToast('AI fallback → Procedural (' + msg + ')');
-      return null;
+      const msg = err && err.name === 'AbortError'
+        ? (timedOut ? `Timed out (>${Math.round(timeoutMs / 1000)}s)` : 'Cancelled')
+        : ((err && err.message) || 'error');
+      return { q: null, err: msg };
     }
   }
 
@@ -2141,13 +2167,15 @@ Return ONLY valid JSON matching this schema (no markdown fences):
     let score = 0;
     let details = [];
     const basePts = q.examFollowUp ? Math.max(2, q.pts - 2) : q.pts;
+    // AI answer keys are unverified: keep enough to undo this grade if the key turns out to be wrong.
+    if (q.isAi) entry.undo = { sk: { ...state.skills[q.moduleId] }, missed: null };
 
     if (q.format === 'fill-blank' || q.format === 'code-fix' || q.format === 'heap-diagram') {
       const perField = basePts / q.fields.length;
       q.fields.forEach(f => {
         const ok = matchValue(ans[f.id] || '', f.accepted);
         if (ok) score += perField;
-        details.push(`<div class="${ok ? 'text-emerald-300' : 'text-rose-300'}">${ok ? '✓' : '✗'} <strong>${f.label}:</strong> Your answer <code>${ans[f.id] || '(blank)'}</code> ${ok ? '— Correct' : `— Expected <code>${f.accepted[0]}</code>`}</div>`);
+        details.push(`<div class="${ok ? 'text-emerald-300' : 'text-rose-300'}">${ok ? '✓' : '✗'} <strong>${escHtml(f.label)}:</strong> Your answer <code>${escHtml(ans[f.id] || '(blank)')}</code> ${ok ? '— Correct' : `— Expected <code>${escHtml(f.accepted[0])}</code>`}</div>`);
       });
     } else if (q.format === 'multi-select') {
       const chosen = new Set(ans);
@@ -2195,7 +2223,7 @@ Return ONLY valid JSON matching this schema (no markdown fences):
       details.push(`<div class="${gridOk ? 'text-emerald-300' : 'text-amber-300'}">${gridOk ? '✓ Byte grid matches 100%!' : '△ Byte grid differs from optimal alignment — see ground-truth strip below.'}</div>`);
       details.push(`<div><strong>Verified Totals:</strong> Internal = <code>${q.internal} B</code>, External = <code>${q.ext} B</code>, Total = <code>${q.total} B</code>, Reordered Min = <code>${q.minTotal} B</code></div>`);
       details.push(`<div class="${bOk ? 'text-emerald-300' : 'text-rose-300'}">${bOk ? '✓' : '✗'} <strong>Part B (Can reorder shrink?):</strong> Expected <code>${expShrink}</code></div>`);
-      if (q.followUp) details.push(`<div class="${cOk ? 'text-emerald-300' : 'text-rose-300'}">${cOk ? '✓' : '✗'} <strong>Part C:</strong> Expected <code>${q.followUp.accepted[0]}</code></div>`);
+      if (q.followUp) details.push(`<div class="${cOk ? 'text-emerald-300' : 'text-rose-300'}">${cOk ? '✓' : '✗'} <strong>Part C:</strong> Expected <code>${escHtml(q.followUp.accepted[0])}</code></div>`);
     } else if (q.format === 'short-answer') {
       const txt = ans.text || '';
       let hits = 0;
@@ -2218,11 +2246,13 @@ Return ONLY valid JSON matching this schema (no markdown fences):
     entry.score = score;
     entry.maxPts = q.pts;
     entry.feedbackHtml = details.join('') + `<div class="mt-1.5 text-slate-300">${fmtInline(q.explain)}</div>`;
+    if (q.isAi) entry.feedbackHtml = `<div class="mb-1 text-amber-300 font-semibold">⚠ AI-generated answer key, not verified. If you're sure you were right, use "Don't count this".</div>` + entry.feedbackHtml;
 
 
     if (score < q.pts * 0.85) {
       const mObj = MODULES.find(x => x.id === q.moduleId);
       state.missedLog.push(`${mObj ? mObj.name : q.moduleId} (${q.angleId || q.format})`);
+      if (entry.undo) entry.undo.missed = state.missedLog[state.missedLog.length - 1];
       if (state.missedLog.length > 12) state.missedLog.shift();
     }
     // Zero-Prior BKT + FSRS-5 + Elo Update
@@ -2269,6 +2299,9 @@ Return ONLY valid JSON matching this schema (no markdown fences):
   function showToast(msg) {
     const t = $('toast'); t.textContent = msg; t.classList.remove('hidden');
     clearTimeout(t._tid); t._tid = setTimeout(() => t.classList.add('hidden'), 2000);
+  }
+  function escHtml(str) {
+    return String(str == null ? '' : str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
   function fmtInline(str) {
     if (!str) return '';
@@ -2338,7 +2371,7 @@ Return ONLY valid JSON matching this schema (no markdown fences):
       grid.className = 'grid grid-cols-1 sm:grid-cols-2 gap-3';
       q.fields.forEach(f => {
         const wrap = document.createElement('div');
-        wrap.innerHTML = `<label class="block text-xs font-bold text-slate-300 mb-1">${f.label}</label>`;
+        wrap.innerHTML = `<label class="block text-xs font-bold text-slate-300 mb-1">${escHtml(f.label)}</label>`;
         const inp = document.createElement('input');
         inp.type = 'text';
         inp.value = ans[f.id] || '';
@@ -2496,7 +2529,7 @@ Return ONLY valid JSON matching this schema (no markdown fences):
         { key: 'minTotal', lbl: 'Min Reordered Size (B)' }
       ].forEach(f => {
         const w = document.createElement('div');
-        w.innerHTML = `<label class="block text-[11px] font-bold text-slate-300 mb-1">${f.lbl}</label>`;
+        w.innerHTML = `<label class="block text-[11px] font-bold text-slate-300 mb-1">${escHtml(f.lbl)}</label>`;
         const inp = document.createElement('input');
         inp.type = 'text';
         inp.value = ans[f.key] || '';
@@ -2531,7 +2564,7 @@ Return ONLY valid JSON matching this schema (no markdown fences):
 
       if (q.followUp) {
         const rowC = document.createElement('div');
-        rowC.innerHTML = `<label class="block text-xs font-semibold text-slate-200 mb-1">${q.followUp.label}</label>`;
+        rowC.innerHTML = `<label class="block text-xs font-semibold text-slate-200 mb-1">${escHtml(q.followUp.label)}</label>`;
         const inpC = document.createElement('input');
         inpC.type = 'text';
         inpC.value = ans.followUp || '';
@@ -2645,12 +2678,13 @@ Return ONLY valid JSON matching this schema (no markdown fences):
       fb.classList.remove('hidden');
       const full = entry.score >= entry.maxPts * 0.85;
       fb.className = `mt-4 rounded-xl p-4 border ${full ? 'bg-emerald-950/35 border-emerald-500/40' : 'bg-rose-950/35 border-rose-500/40'}`;
-      $('fb-title').textContent = full ? 'Correct!' : 'Review & Fix';
-      $('fb-score').textContent = `${entry.score} / ${entry.maxPts} pts`;
+      $('fb-title').textContent = entry.voided ? 'Not counted' : (full ? 'Correct!' : 'Review & Fix');
+      $('fb-score').textContent = entry.voided ? 'Not counted' : `${entry.score} / ${entry.maxPts} pts`;
       $('fb-score').className = `px-2.5 py-0.5 rounded text-xs font-extrabold ${full ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white'}`;
       $('fb-body').innerHTML = entry.feedbackHtml;
       $('fb-takeaway').innerHTML = fmtInline(q.takeaway);
       $('btn-fb-teach').classList.toggle('hidden', full);
+      $('btn-fb-void').classList.toggle('hidden', !q.isAi || !!entry.voided);
     } else {
       fb.classList.add('hidden');
     }
@@ -2670,17 +2704,33 @@ Return ONLY valid JSON matching this schema (no markdown fences):
 
   async function launchNextStudyItem(forceMod) {
     const mySeq = ++activeLaunchSeq;
-    abortPendingAi();
-    const mId = forceMod || chooseNextModule();
+    abortForegroundAi();
+    const mId = forceMod || state.plannedMod || chooseNextModule();
+    state.plannedMod = null;
     const sk = state.skills[mId];
-    if (!sk.seenLesson) { showLesson(mId); return; }
+    if (!sk.seenLesson) { showLesson(mId); return; } // any prefetch for mId stays alive for after the lesson
     const tier = selectTier(sk.elo);
     let q = null;
-    if (state.ai && state.ai.enabled) {
-      showToast('Synthesizing live AI problem…');
-      q = await synthesizeWithLLM(mId, tier);
+    if (aiIsOn()) {
+      let pending;
+      if (aiPrefetch && aiPrefetch.modId === mId) {
+        pending = aiPrefetch.promise;
+        if (!aiPrefetch.done) showToast('Finishing live AI problem…');
+        activeAiAbort = aiPrefetch.ctrl; // now a foreground request: turning AI off or pressing Next again cancels it
+        aiPrefetch = null;
+      } else {
+        cancelAiPrefetch();
+        const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+        activeAiAbort = ctrl;
+        showToast('Synthesizing live AI problem…');
+        pending = synthesizeWithLLM(mId, tier, state.ai, { ctrl, timeoutMs: 15000 });
+      }
+      const r = await pending;
       if (mySeq !== activeLaunchSeq) return;
-      if (!state.ai.enabled) q = null;
+      activeAiAbort = null;
+      if (!aiIsOn()) q = null;
+      else if (r.q) q = r.q;
+      else if (r.err !== 'Cancelled') showToast('AI fallback → Procedural (' + r.err + ')');
     }
     if (!q) q = synthesizeUnique(mId, 'all', tier);
     state.items.push({ q, answer: defaultAnswerFor(q), graded: false, score: 0, maxPts: q.pts, feedbackHtml: '', startedAt: Date.now() });
@@ -2694,6 +2744,8 @@ Return ONLY valid JSON matching this schema (no markdown fences):
     document.querySelectorAll('.nav-btn').forEach(b => b.className = 'nav-btn px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-800 text-slate-300 hover:bg-slate-700');
     $(mode === 'study' ? 'btn-mode-study' : 'btn-mode-mock').className = 'nav-btn px-3 py-1.5 rounded-lg text-xs font-bold bg-husky-600 text-white';
     state.items = []; state.cursor = 0;
+    state.plannedMod = null;
+    if (mode !== 'study') abortPendingAi();
 
     if (mode === 'study') { launchNextStudyItem(); return; }
 
@@ -2796,7 +2848,30 @@ Return ONLY valid JSON matching this schema (no markdown fences):
     const e = state.items[state.cursor];
     if (!e || e.graded) return;
     gradeEntry(e);
+    // While the student reads feedback, pick the next module now and generate its AI question in the background.
+    if (state.mode === 'study' && aiIsOn() && state.cursor === state.items.length - 1) {
+      state.plannedMod = chooseNextModule();
+      startAiPrefetch(state.plannedMod);
+    }
     renderWorkspace();
+  });
+  $('btn-fb-void').addEventListener('click', () => {
+    const e = state.items[state.cursor];
+    if (!e || !e.graded || !e.q.isAi || e.voided || !e.undo) return;
+    // Only undo while this grade is still the latest one for its module, so later answers aren't erased.
+    if (state.skills[e.q.moduleId].attempts !== e.undo.sk.attempts + 1) {
+      showToast("Can't undo: you've answered more questions in this module since.");
+      return;
+    }
+    state.skills[e.q.moduleId] = { ...e.undo.sk };
+    if (e.undo.missed) {
+      const i = state.missedLog.lastIndexOf(e.undo.missed);
+      if (i >= 0) state.missedLog.splice(i, 1);
+    }
+    e.voided = true;
+    saveState();
+    renderWorkspace();
+    showToast('Not counted. Mastery restored.');
   });
   $('btn-next').addEventListener('click', () => {
     if (state.mode === 'study') {
@@ -2838,6 +2913,13 @@ Return ONLY valid JSON matching this schema (no markdown fences):
   });
   $('btn-theme').addEventListener('click', () => { state.dark = !state.dark; saveState(); applyTheme(); });
 
+  const AI_BTN_ON = 'px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25';
+  const AI_BTN_OFF = 'px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700';
+  function syncAiButton() {
+    const on = aiIsOn();
+    $('btn-ai-layer').textContent = on ? 'AI Layer · ON' : 'AI Layer';
+    $('btn-ai-layer').className = on ? AI_BTN_ON : AI_BTN_OFF;
+  }
   function syncAiModalUI() {
     const cfg = state.ai || { enabled: false, provider: 'gemini', model: 'gemini-2.5-flash', endpoint: 'http://localhost:11434/v1/chat/completions', key: '' };
     $('ai-enabled').checked = !!cfg.enabled;
@@ -2846,7 +2928,23 @@ Return ONLY valid JSON matching this schema (no markdown fences):
     $('ai-endpoint').value = cfg.endpoint || 'http://localhost:11434/v1/chat/completions';
     $('ai-key').value = cfg.key || '';
     $('ai-url-wrap').classList.toggle('hidden', cfg.provider === 'gemini');
-    $('btn-ai-layer').textContent = cfg.enabled ? 'AI Layer · ON' : 'AI Layer';
+    syncAiButton();
+  }
+  // Read the whole form, so ticking the box never throws away what was typed into the other fields.
+  function readAiForm() {
+    return {
+      enabled: $('ai-enabled').checked,
+      provider: $('ai-provider').value,
+      model: $('ai-model').value.trim() || ($('ai-provider').value === 'gemini' ? 'gemini-2.5-flash' : 'llama3.1'),
+      endpoint: $('ai-endpoint').value.trim() || 'http://localhost:11434/v1/chat/completions',
+      key: $('ai-key').value.trim()
+    };
+  }
+  function commitAiForm() {
+    state.ai = readAiForm();
+    abortPendingAi(); // settings changed: drop any request made with the old ones
+    saveState();
+    syncAiButton();
   }
   $('btn-ai-layer').addEventListener('click', () => { syncAiModalUI(); $('ai-modal').classList.remove('hidden'); });
   $('btn-close-ai').addEventListener('click', () => $('ai-modal').classList.add('hidden'));
@@ -2856,42 +2954,28 @@ Return ONLY valid JSON matching this schema (no markdown fences):
     if (e.target.value === 'openai' && $('ai-model').value.includes('gemini')) $('ai-model').value = 'llama3.1';
   });
   $('btn-save-ai').addEventListener('click', () => {
-    state.ai = {
-      enabled: $('ai-enabled').checked,
-      provider: $('ai-provider').value,
-      model: $('ai-model').value.trim() || 'gemini-2.5-flash',
-      endpoint: $('ai-endpoint').value.trim() || 'http://localhost:11434/v1/chat/completions',
-      key: $('ai-key').value.trim()
-    };
-    if (!state.ai.enabled) abortPendingAi();
-    saveState(); syncAiModalUI(); $('ai-modal').classList.add('hidden');
-    showToast(state.ai.enabled ? 'Live AI Synthesis ON' : 'Procedural Synthesizer active');
+    commitAiForm();
+    $('ai-modal').classList.add('hidden');
+    showToast(aiIsOn() ? 'Live AI Synthesis ON' : 'Live AI OFF — Procedural Engine active');
   });
-  $('ai-enabled').addEventListener('change', e => {
-    state.ai.enabled = !!e.target.checked;
-    if (!state.ai.enabled) abortPendingAi();
-    saveState();
-    syncAiModalUI();
-    showToast(state.ai.enabled ? 'Live AI Synthesis ON' : 'Live AI OFF — Procedural Engine active');
+  $('ai-enabled').addEventListener('change', () => {
+    commitAiForm();
+    showToast(aiIsOn() ? 'Live AI Synthesis ON' : 'Live AI OFF — Procedural Engine active');
   });
   $('btn-test-ai').addEventListener('click', async () => {
     const st = $('ai-test-status');
     st.className = 'p-2.5 rounded-lg text-xs font-semibold border bg-slate-950 border-slate-700 text-slate-300';
     st.textContent = 'Testing live connection…';
-    const testCfg = {
-      enabled: true,
-      provider: $('ai-provider').value,
-      model: $('ai-model').value.trim() || 'gemini-2.5-flash',
-      endpoint: $('ai-endpoint').value.trim() || 'https://openrouter.ai/api/v1/chat/completions',
-      key: $('ai-key').value.trim()
-    };
-    const q = await synthesizeWithLLM('pointers', 2, testCfg);
-    if (q) {
+    // Tests the form as typed without saving it or turning anything on.
+    const testCfg = { ...readAiForm(), enabled: true };
+    const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    const r = await synthesizeWithLLM('pointers', 2, testCfg, { ctrl, timeoutMs: 20000 });
+    if (r.q) {
       st.className = 'p-2.5 rounded-lg text-xs font-semibold border bg-emerald-950/50 border-emerald-500/50 text-emerald-300';
-      st.textContent = '✓ Connected! Synthesized live problem via ' + q.source;
+      st.textContent = '✓ Connected! Synthesized live problem via ' + r.q.source;
     } else {
       st.className = 'p-2.5 rounded-lg text-xs font-semibold border bg-rose-950/50 border-rose-500/50 text-rose-300';
-      st.textContent = '✗ Connection failed — check endpoint URL, model ID, API key, or CORS (see toast).';
+      st.textContent = '✗ Connection failed (' + r.err + '). Check endpoint URL, model ID, API key, or CORS.';
     }
   });
   $('btn-copy-ai-prompt').addEventListener('click', () => {
@@ -2902,12 +2986,12 @@ Return ONLY valid JSON matching this schema (no markdown fences):
   });
 
   document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') { ['cs-modal', 'ref-modal', 'progress-modal', 'ai-modal'].forEach(id => $(id).classList.add('hidden')); return; }
     if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT') return;
     const k = e.key.toLowerCase();
     if (k === 'c') $('cs-modal').classList.toggle('hidden');
     else if (k === 'h') $('hint-box').classList.toggle('hidden');
     else if (k === 't') { const ent = state.items[state.cursor]; if (ent && state.mode === 'study') showLesson(ent.q.moduleId); }
-    else if (e.key === 'Escape') { $('cs-modal').classList.add('hidden'); $('ref-modal').classList.add('hidden'); $('progress-modal').classList.add('hidden'); $('ai-modal').classList.add('hidden'); }
   });
 
   loadState();

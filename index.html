@@ -330,8 +330,12 @@
         <label class="block text-[11px] font-bold text-slate-400 mb-1">API Key <span class="text-slate-500 font-normal">(stored locally in browser; blank ok for local Ollama)</span></label>
         <input id="ai-key" type="password" placeholder="AIza... or sk-..." class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-slate-100 mono">
       </div>
+      <div id="ai-test-status" class="hidden p-2.5 rounded-lg text-xs font-semibold border"></div>
       <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800">
-        <button id="btn-copy-ai-prompt" class="px-3 py-2 rounded-lg font-bold bg-indigo-500/20 text-indigo-300 border border-indigo-500/35 hover:bg-indigo-500/30">Copy Adaptive Prompt</button>
+        <div class="flex gap-2">
+          <button id="btn-test-ai" class="px-3 py-2 rounded-lg font-bold bg-sky-500/20 text-sky-300 border border-sky-500/35 hover:bg-sky-500/30">Test Connection</button>
+          <button id="btn-copy-ai-prompt" class="px-3 py-2 rounded-lg font-bold bg-indigo-500/20 text-indigo-300 border border-indigo-500/35 hover:bg-indigo-500/30">Copy Prompt</button>
+        </div>
         <button id="btn-save-ai" class="px-4 py-2 rounded-lg font-extrabold bg-emerald-600 text-white hover:bg-emerald-500">Save Settings</button>
       </div>
     </div>
@@ -2012,7 +2016,7 @@ Return ONLY valid JSON matching this schema (no markdown fences):
 {
   "format": "fill-blank",
   "pts": 10,
-  "stem": "Clear concise exam stem (HTML <code> allowed)",
+  "stem": "Clear concise exam stem (use backticks for inline code, no HTML tags)",
   "code": "Optional C or x86-64 snippet or empty string",
   "hintLoc": "Short concept name",
   "hintClue": "1-sentence hint (kept hidden until user clicks Hint)",
@@ -2050,6 +2054,10 @@ Return ONLY valid JSON matching this schema (no markdown fences):
         const ep = cfg.endpoint || 'http://localhost:11434/v1/chat/completions';
         const headers = { 'Content-Type': 'application/json' };
         if (cfg.key) headers['Authorization'] = 'Bearer ' + cfg.key;
+        if (ep.includes('openrouter.ai')) {
+          headers['HTTP-Referer'] = (typeof location !== 'undefined' && location.origin && location.origin !== 'null') ? location.origin : 'https://cse351-studio.local';
+          headers['X-Title'] = 'CSE 351 Final Exam Studio';
+        }
         const res = await fetch(ep, {
           method: 'POST',
           headers,
@@ -2066,8 +2074,9 @@ Return ONLY valid JSON matching this schema (no markdown fences):
         const data = await res.json();
         rawText = data?.choices?.[0]?.message?.content || '';
       }
-      const cleaned = rawText.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
-      const obj = JSON.parse(cleaned);
+      const stripped = rawText.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/```json\s*/gi, '').replace(/```/g, '').trim();
+      const jsonMatch = stripped.match(/\{[\s\S]*\}/);
+      const obj = JSON.parse(jsonMatch ? jsonMatch[0] : stripped);
       if (!obj || !obj.stem || !Array.isArray(obj.fields) || !obj.fields.length) throw new Error('Invalid JSON schema');
       return {
         moduleId: modId,
@@ -2242,9 +2251,13 @@ Return ONLY valid JSON matching this schema (no markdown fences):
   }
   function fmtInline(str) {
     if (!str) return '';
-    return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    let s = String(str)
+      .replace(/<code>([\s\S]*?)<\/code>/gi, '`$1`')
+      .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>');
+    return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
       .replace(/`([^`]+)`/g, '<code class="inline-code">$1</code>')
-      .replace(/\*\*([^*]+)\*\*/g, '<strong class="font-bold">$1</strong>');
+      .replace(/\*\*([^*]+)\*\*/g, '<strong class="font-bold">$1</strong>')
+      .replace(/\n/g, '<br>');
   }
   function applyTheme() {
     document.documentElement.classList.toggle('dark', state.dark);
@@ -2827,6 +2840,26 @@ Return ONLY valid JSON matching this schema (no markdown fences):
     };
     saveState(); syncAiModalUI(); $('ai-modal').classList.add('hidden');
     showToast(state.ai.enabled ? 'Live AI Synthesis ON' : 'Procedural Synthesizer active');
+  });
+  $('btn-test-ai').addEventListener('click', async () => {
+    const st = $('ai-test-status');
+    st.className = 'p-2.5 rounded-lg text-xs font-semibold border bg-slate-950 border-slate-700 text-slate-300';
+    st.textContent = 'Testing live connection…';
+    state.ai = {
+      enabled: true,
+      provider: $('ai-provider').value,
+      model: $('ai-model').value.trim() || 'gemini-2.5-flash',
+      endpoint: $('ai-endpoint').value.trim() || 'https://openrouter.ai/api/v1/chat/completions',
+      key: $('ai-key').value.trim()
+    };
+    const q = await synthesizeWithLLM('pointers', 2);
+    if (q) {
+      st.className = 'p-2.5 rounded-lg text-xs font-semibold border bg-emerald-950/50 border-emerald-500/50 text-emerald-300';
+      st.textContent = '✓ Connected! Synthesized live problem via ' + q.source;
+    } else {
+      st.className = 'p-2.5 rounded-lg text-xs font-semibold border bg-rose-950/50 border-rose-500/50 text-rose-300';
+      st.textContent = '✗ Connection failed — check endpoint URL, model ID, API key, or CORS (see toast).';
+    }
   });
   $('btn-copy-ai-prompt').addEventListener('click', () => {
     const mId = state.lockedMod || chooseNextModule();

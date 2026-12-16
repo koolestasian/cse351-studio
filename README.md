@@ -14,7 +14,7 @@ A zero-clutter, cold-start adaptive study studio built for **UW CSE 351: The Har
 
 * **Exam-Time Scheduler:** Tracks mastery for each of the 57 problem types, not just each module, and projects how much you will remember at exam time (FSRS-style forgetting curve). Each next item goes where it adds the most expected exam points, with a floor so no module is starved. Difficulty tier is chosen by Elo, with a learned rating for every problem type and tier.
 
-* **Worked Examples First:** A new module goes lesson → a solved example → 2 practice items in that module, then joins the mix. *Review Concept & Retry* after a miss shows a solved example of the same problem type.
+* **Lesson, Then Practice:** A new module goes lesson → an easy problem → the same problem type again → another type, then joins the mix. *Review Concept & Retry* after a miss shows a solved example of the same problem type.
 
 * **Mock Exam:** 12 timed items weighted by exam points across all 9 modules. Anything you miss is queued first in Study.
 

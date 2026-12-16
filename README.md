@@ -2,7 +2,7 @@
 
 **Live Site:** [https://khanhpham.dev/cse351-studio/](https://khanhpham.dev/cse351-studio/)
 
-A zero-clutter, cold-start adaptive study studio built for **UW CSE 351: The Hardware/Software Interface** (Autumn 2026, Prof. Elba Garza). Designed to take you from 0% to 100% across all final exam topics with paper-exam fidelity.
+A cram engine for **UW CSE 351: The Hardware/Software Interface** (Autumn 2026, Prof. Elba Garza).
 
 ## What's Inside
 
